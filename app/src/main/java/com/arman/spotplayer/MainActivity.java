@@ -5,12 +5,15 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.media.MediaMetadataRetriever;
 import android.media.audiofx.Equalizer;
 import android.view.Gravity;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.Switch;
@@ -21,6 +24,7 @@ import org.json.JSONObject;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.drawable.GradientDrawable;
@@ -40,6 +44,7 @@ import android.widget.EditText;
 import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.ArrayAdapter;
+import android.widget.BaseAdapter;
 import android.widget.ListView;
 import android.widget.ProgressBar;
 import android.widget.SeekBar;
@@ -340,19 +345,22 @@ public class MainActivity extends Activity implements Player.Listener {
             java.util.LinkedHashMap<String, List<Song>> artists = new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String, List<Song>> albums = new java.util.LinkedHashMap<>();
             for (Song s : allSongs) {
+                String title = s.title.toLowerCase();
+                String artist = s.artist.toLowerCase();
+                String album = s.album.toLowerCase();
                 if (query.isEmpty()
-                        || s.title.toLowerCase().contains(query)
-                        || s.artist.toLowerCase().contains(query)
-                        || s.album.toLowerCase().contains(query)) {
+                        || title.contains(query)
+                        || artist.contains(query)
+                        || album.contains(query)) {
                     songs.add(s);
                 }
                 if (!query.isEmpty()) {
-                    if (s.artist.toLowerCase().contains(query)) {
+                    if (artist.contains(query)) {
                         List<Song> l = artists.get(s.artist);
                         if (l == null) { l = new ArrayList<>(); artists.put(s.artist, l); }
                         l.add(s);
                     }
-                    if (!s.album.isEmpty() && s.album.toLowerCase().contains(query)) {
+                    if (!s.album.isEmpty() && album.contains(query)) {
                         List<Song> l = albums.get(s.album);
                         if (l == null) { l = new ArrayList<>(); albums.put(s.album, l); }
                         l.add(s);
@@ -479,7 +487,7 @@ public class MainActivity extends Activity implements Player.Listener {
     private int panelPlaylistIndex = -1;
     private ImageView npSleepBtn, panelShuffleIcon;
     private boolean lastSleepActive = false;
-    private final Map<Long, String> qualityCache = new HashMap<>();
+    private final Map<Long, String> qualityCache = new ConcurrentHashMap<>();
     private boolean eqBuilt = false;
     private Equalizer probeEq;
     private int eqBandMin = -1500;
@@ -559,21 +567,26 @@ public class MainActivity extends Activity implements Player.Listener {
 
     private final Handler ticker = new Handler(Looper.getMainLooper());
     private Runnable tick;
+    private static boolean crashHandlerInstalled = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         // v5.6.1 crash catcher: save the stack trace, show it on next launch.
-        final Thread.UncaughtExceptionHandler prevHandler =
-                Thread.getDefaultUncaughtExceptionHandler();
-        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
-            try {
-                java.io.StringWriter sw = new java.io.StringWriter();
-                e.printStackTrace(new java.io.PrintWriter(sw));
-                getSharedPreferences("crashlog", MODE_PRIVATE).edit()
-                        .putString("last", sw.toString()).commit();
-            } catch (Exception ignored) {}
-            if (prevHandler != null) prevHandler.uncaughtException(t, e);
-        });
+        if (!crashHandlerInstalled) {
+            crashHandlerInstalled = true;
+            final android.content.Context appContext = getApplicationContext();
+            final Thread.UncaughtExceptionHandler prevHandler =
+                    Thread.getDefaultUncaughtExceptionHandler();
+            Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+                try {
+                    java.io.StringWriter sw = new java.io.StringWriter();
+                    e.printStackTrace(new java.io.PrintWriter(sw));
+                    appContext.getSharedPreferences("crashlog", MODE_PRIVATE).edit()
+                            .putString("last", sw.toString()).commit();
+                } catch (Exception ignored) {}
+                if (prevHandler != null) prevHandler.uncaughtException(t, e);
+            });
+        }
         // v5.5 AMOLED theme must be set before inflation.
         if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("amoled", false)) {
             setTheme(R.style.AppTheme_Amoled);
@@ -1077,15 +1090,20 @@ public class MainActivity extends Activity implements Player.Listener {
         });
     }
 
+    private int libraryLoadGen = 0;
+    private boolean searchWatcherAdded = false;
+
     private void initLibrary() {
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                         != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 43);
         }
+        final int gen = ++libraryLoadGen;
         new Thread(() -> {
             List<Song> loaded = MusicLibrary.loadSongs(this);
             runOnUiThread(() -> {
+                if (gen != libraryLoadGen) return;
                 allSongs = loaded;
                 Player.get().setLibrarySongs(loaded);
                 setupLists();
@@ -1204,14 +1222,17 @@ public class MainActivity extends Activity implements Player.Listener {
         });
 
         EditText searchInput = findViewById(R.id.searchInput);
-        searchInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {}
-            @Override
-            public void onTextChanged(CharSequence s, int a, int b, int c) {
-                searchAdapter.setQuery(s.toString());
-            }
-        });
+        if (!searchWatcherAdded) {
+            searchWatcherAdded = true;
+            searchInput.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                @Override public void afterTextChanged(Editable s) {}
+                @Override
+                public void onTextChanged(CharSequence s, int a, int b, int c) {
+                    searchAdapter.setQuery(s.toString());
+                }
+            });
+        }
 
         ListView libraryList = findViewById(R.id.libraryList);
         libraryAdapter = new SongAdapter(this, sortSongs(allSongs, currentSortKey("songs")));
@@ -1386,35 +1407,42 @@ public class MainActivity extends Activity implements Player.Listener {
     private void bindMiniArt(Song song) {
         miniArt.setTag(song.albumId);
         // v5.5: an explicitly fetched online cover always wins over album art.
-        Bitmap online = null;
-        try {
-            online = CoverCache.load(this, song.id);
-        } catch (Exception ignored) {}
-        if (online != null) {
-            miniArt.clearColorFilter();
-            miniArt.setImageBitmap(online);
-            applyMiniTint(song.albumId);
-            return;
-        }
-        Bitmap cached = MusicLibrary.cachedArt(song.albumId);
-        if (cached != null) {
-            miniArt.clearColorFilter();
-            miniArt.setImageBitmap(cached);
-            applyMiniTint(song.albumId);
-        } else {
-            miniArt.setImageResource(R.drawable.ic_note);
-            miniArt.setColorFilter(getColor(R.color.spotify_gray));
-            MusicLibrary.loadArtAsync(this, song.albumId, (albumId, bmp) ->
-                    runOnUiThread(() -> {
-                        Song cur = Player.get().current();
-                        if (cur != null && cur.albumId == albumId && bmp != null) {
-                            miniArt.clearColorFilter();
-                            miniArt.setImageBitmap(bmp);
-                            applyMiniTint(albumId);
-                            if (nowPlaying.getVisibility() == View.VISIBLE) refreshNowPlaying();
-                        }
-                    }));
-        }
+        new Thread(() -> {
+            Bitmap online = null;
+            try {
+                online = CoverCache.load(this, song.id);
+            } catch (Exception ignored) {}
+            Bitmap fOnline = online;
+            runOnUiThread(() -> {
+                Song cur = Player.get().current();
+                if (cur == null || cur.id != song.id) return;
+                if (fOnline != null) {
+                    miniArt.clearColorFilter();
+                    miniArt.setImageBitmap(fOnline);
+                    applyMiniTint(song.albumId);
+                    return;
+                }
+                Bitmap cached = MusicLibrary.cachedArt(song.albumId);
+                if (cached != null) {
+                    miniArt.clearColorFilter();
+                    miniArt.setImageBitmap(cached);
+                    applyMiniTint(song.albumId);
+                } else {
+                    miniArt.setImageResource(R.drawable.ic_note);
+                    miniArt.setColorFilter(getColor(R.color.spotify_gray));
+                    MusicLibrary.loadArtAsync(this, song.albumId, (albumId, bmp) ->
+                            runOnUiThread(() -> {
+                                Song cur2 = Player.get().current();
+                                if (cur2 != null && cur2.albumId == albumId && bmp != null) {
+                                    miniArt.clearColorFilter();
+                                    miniArt.setImageBitmap(bmp);
+                                    applyMiniTint(albumId);
+                                    if (nowPlaying.getVisibility() == View.VISIBLE) refreshNowPlaying();
+                                }
+                            }));
+                }
+            });
+        }, "cover-load").start();
     }
 
     private void applyMiniTint(long albumId) {
@@ -1450,39 +1478,47 @@ public class MainActivity extends Activity implements Player.Listener {
         updateNpStars(s);
 
         // v5.5: an explicitly fetched online cover always wins over album art.
-        Bitmap online = null;
-        try {
-            online = CoverCache.load(this, s.id);
-        } catch (Exception ignored) {}
-        if (online != null) {
-            npArt.clearColorFilter();
-            npArt.setImageBitmap(online);
-            fadeInArt(npArt);
-            applyNpGradient(s.albumId);
-        } else {
-            Bitmap cached = MusicLibrary.cachedArt(s.albumId);
-            if (cached != null) {
-            npArt.clearColorFilter();
-            npArt.setImageBitmap(cached);
-            fadeInArt(npArt);
-            applyNpGradient(s.albumId);
-        } else {
-            npArt.setImageResource(R.drawable.ic_note);
-            npArt.setColorFilter(getColor(R.color.spotify_gray));
-            applyNpGradient(-1);
-            MusicLibrary.loadArtAsync(this, s.albumId, (albumId, bmp) ->
-                    runOnUiThread(() -> {
-                        Song cur = Player.get().current();
-                        if (cur != null && cur.albumId == albumId && bmp != null
-                                && nowPlaying.getVisibility() == View.VISIBLE) {
-                            npArt.clearColorFilter();
-                            npArt.setImageBitmap(bmp);
-                            fadeInArt(npArt);
-                            applyNpGradient(albumId);
-                        }
-                    }));
-        }
-    }
+        final Song coverSong = s;
+        new Thread(() -> {
+            Bitmap online = null;
+            try {
+                online = CoverCache.load(this, coverSong.id);
+            } catch (Exception ignored) {}
+            Bitmap fOnline = online;
+            runOnUiThread(() -> {
+                Song cur = Player.get().current();
+                if (cur == null || cur.id != coverSong.id) return;
+                if (fOnline != null) {
+                    npArt.clearColorFilter();
+                    npArt.setImageBitmap(fOnline);
+                    fadeInArt(npArt);
+                    applyNpGradient(coverSong.albumId);
+                } else {
+                    Bitmap cached = MusicLibrary.cachedArt(coverSong.albumId);
+                    if (cached != null) {
+                    npArt.clearColorFilter();
+                    npArt.setImageBitmap(cached);
+                    fadeInArt(npArt);
+                    applyNpGradient(coverSong.albumId);
+                } else {
+                    npArt.setImageResource(R.drawable.ic_note);
+                    npArt.setColorFilter(getColor(R.color.spotify_gray));
+                    applyNpGradient(-1);
+                    MusicLibrary.loadArtAsync(this, coverSong.albumId, (albumId, bmp) ->
+                            runOnUiThread(() -> {
+                                Song cur2 = Player.get().current();
+                                if (cur2 != null && cur2.albumId == albumId && bmp != null
+                                        && nowPlaying.getVisibility() == View.VISIBLE) {
+                                    npArt.clearColorFilter();
+                                    npArt.setImageBitmap(bmp);
+                                    fadeInArt(npArt);
+                                    applyNpGradient(albumId);
+                                }
+                            }));
+                }
+                }
+            });
+        }, "cover-load").start();
     }
 
     private void applyNpGradient(long albumId) {
@@ -2187,9 +2223,10 @@ public class MainActivity extends Activity implements Player.Listener {
     }
 
     private void updateSleepIcon() {
-        lastSleepActive = Player.get().isSleepActive() || ClockAlarms.anyOn(this);
+        lastSleepActive = Player.get().isSleepActive();
         if (npSleepBtn != null) {
-            npSleepBtn.setColorFilter(getColor(lastSleepActive
+            npSleepBtn.setColorFilter(getColor(Player.get().isSleepActive()
+                    || ClockAlarms.anyOn(this)
                     ? R.color.spotify_green : R.color.spotify_gray));
         }
     }
@@ -2340,6 +2377,38 @@ public class MainActivity extends Activity implements Player.Listener {
             @Override public void onStopTrackingTouch(SeekBar sb) {}
         });
         balanceVal.setOnClickListener(v -> balance.setProgress(50)); // reset to center
+
+        SeekBar vocal = findViewById(R.id.eqVocalSeek);
+        TextView vocalVal = findViewById(R.id.eqVocalVal);
+        vocal.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                vocalVal.setText(progress + "%");
+                if (fromUser) {
+                    fx().edit().putInt(Player.K_VOCAL, progress).apply();
+                    Player.get().applyMidSideNow();
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        vocalVal.setOnClickListener(v -> vocal.setProgress(100)); // reset to full
+
+        SeekBar music = findViewById(R.id.eqMusicSeek);
+        TextView musicVal = findViewById(R.id.eqMusicVal);
+        music.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                musicVal.setText(progress + "%");
+                if (fromUser) {
+                    fx().edit().putInt(Player.K_MUSIC, progress).apply();
+                    Player.get().applyMidSideNow();
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        musicVal.setOnClickListener(v -> music.setProgress(100)); // reset to full
 
         buildBandRows(fx().getBoolean(Player.K_PRO_EQ, true));
 
@@ -2914,6 +2983,12 @@ public class MainActivity extends Activity implements Player.Listener {
         int bal = fx().getInt(Player.K_BALANCE, 0);
         ((SeekBar) findViewById(R.id.eqBalanceSeek)).setProgress(bal + 50);
         ((TextView) findViewById(R.id.eqBalanceVal)).setText(balanceLabel(bal));
+        int voc = fx().getInt(Player.K_VOCAL, 100);
+        ((SeekBar) findViewById(R.id.eqVocalSeek)).setProgress(voc);
+        ((TextView) findViewById(R.id.eqVocalVal)).setText(voc + "%");
+        int mus = fx().getInt(Player.K_MUSIC, 100);
+        ((SeekBar) findViewById(R.id.eqMusicSeek)).setProgress(mus);
+        ((TextView) findViewById(R.id.eqMusicVal)).setText(mus + "%");
         boolean pro = fx().getBoolean(Player.K_PRO_EQ, true);
         int preset = pro ? fx().getInt(Player.K_PEQ_PRESET, -1) : fx().getInt(Player.K_EQ_PRESET, -1);
         markPresetChips(preset);
@@ -3462,44 +3537,137 @@ public class MainActivity extends Activity implements Player.Listener {
 
     // ----- share -----
 
+    // ----- song options bottom sheet (v5.6.20: icon rows, was a plain AlertDialog) -----
+
     private void showSongOptions(Song song) {
-        new AlertDialog.Builder(this)
-                .setTitle(song.title)
-                .setItems(new String[]{"Add to playlist", "Play next", "Add to queue",
-                        "Start radio", "Preview 15s", "Set as ringtone", "Share",
-                        "Rate", "Edit tags", "Cut audio", "Find cover art online",
-                        "Delete from device"}, (d, w) -> {
-                    if (w == 0) {
-                        showAddToPlaylistDialog(song);
-                    } else if (w == 1) {
-                        Player.get().playNext(this, song);
-                        android.widget.Toast.makeText(this, "Plays next",
-                                android.widget.Toast.LENGTH_SHORT).show();
-                    } else if (w == 2) {
-                        Player.get().addToQueue(song);
-                        android.widget.Toast.makeText(this, "Added to queue",
-                                android.widget.Toast.LENGTH_SHORT).show();
-                    } else if (w == 3) {
-                        startRadio(song);
-                    } else if (w == 4) {
-                        previewSong(song);
-                    } else if (w == 5) {
-                        setRingtone(song);
-                    } else if (w == 6) {
-                        shareSong(song);
-                    } else if (w == 7) {
-                        showRateDialog(song);
-                    } else if (w == 8) {
-                        openTagEditor(song);
-                    } else if (w == 9) {
-                        showCutDialog(song);
-                    } else if (w == 10) {
-                        findCoverOnline(song);
-                    } else {
-                        confirmDelete(song);
-                    }
-                })
-                .show();
+        final String[] labels = {"Add to playlist", "Play next", "Add to queue",
+                "Start radio", "Preview 15s", "Set as ringtone", "Share",
+                "Rate", "Edit tags", "Cut audio", "Find cover art online",
+                "Delete from device"};
+        final int[] icons = {R.drawable.ic_plus, R.drawable.ic_next, R.drawable.ic_queue,
+                R.drawable.ic_radio, R.drawable.ic_play, R.drawable.ic_ringtone,
+                R.drawable.ic_share, R.drawable.ic_star, R.drawable.ic_edit,
+                R.drawable.ic_cut, R.drawable.ic_image, R.drawable.ic_delete};
+
+        final Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundResource(R.drawable.bg_sheet);
+
+        // drag handle
+        View handle = new View(this);
+        handle.setBackgroundResource(R.drawable.bg_handle);
+        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams((int) dp(40), (int) dp(4));
+        hp.gravity = Gravity.CENTER_HORIZONTAL;
+        hp.topMargin = (int) dp(10);
+        handle.setLayoutParams(hp);
+        root.addView(handle);
+
+        // song title
+        TextView title = new TextView(this);
+        title.setText(song.title);
+        title.setTextColor(getColor(R.color.spotify_white));
+        title.setTextSize(17);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tp.setMargins((int) dp(20), (int) dp(12), (int) dp(20), (int) dp(6));
+        title.setLayoutParams(tp);
+        root.addView(title);
+
+        // divider under the title
+        View div = new View(this);
+        div.setBackgroundColor(getColor(R.color.spotify_card));
+        LinearLayout.LayoutParams dv = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, (int) dp(1));
+        dv.setMargins((int) dp(20), (int) dp(6), (int) dp(20), (int) dp(4));
+        div.setLayoutParams(dv);
+        root.addView(div);
+
+        // icon list (scrolls if the screen is too short for all 12 rows)
+        ListView list = new ListView(this);
+        list.setDivider(null);
+        list.setDividerHeight(0);
+        list.setAdapter(new BaseAdapter() {
+            @Override public int getCount() { return labels.length; }
+            @Override public Object getItem(int p) { return labels[p]; }
+            @Override public long getItemId(int p) { return p; }
+            @Override public View getView(int p, View cv, ViewGroup parent) {
+                LinearLayout row = new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding((int) dp(20), (int) dp(12), (int) dp(20), (int) dp(12));
+                ImageView iv = new ImageView(MainActivity.this);
+                iv.setImageResource(icons[p]);
+                LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(
+                        (int) dp(24), (int) dp(24));
+                ip.setMarginEnd((int) dp(16));
+                iv.setLayoutParams(ip);
+                TextView tv = new TextView(MainActivity.this);
+                tv.setText(labels[p]);
+                tv.setTextSize(16);
+                boolean del = (p == labels.length - 1);
+                int tc = del ? 0xFFFF6B6B : MainActivity.this.getColor(R.color.spotify_white);
+                tv.setTextColor(tc);
+                if (del) iv.setColorFilter(0xFFFF6B6B);
+                row.addView(iv);
+                row.addView(tv);
+                return row;
+            }
+        });
+        int listH = Math.min((int) dp(12 * 48),
+                (int) (getResources().getDisplayMetrics().heightPixels * 0.75));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, listH);
+        lp.bottomMargin = (int) dp(8);
+        list.setLayoutParams(lp);
+        list.setOnItemClickListener((parent, view, w, id) -> {
+            dialog.dismiss();
+            if (w == 0) {
+                showAddToPlaylistDialog(song);
+            } else if (w == 1) {
+                Player.get().playNext(this, song);
+                android.widget.Toast.makeText(this, "Plays next",
+                        android.widget.Toast.LENGTH_SHORT).show();
+            } else if (w == 2) {
+                Player.get().addToQueue(song);
+                android.widget.Toast.makeText(this, "Added to queue",
+                        android.widget.Toast.LENGTH_SHORT).show();
+            } else if (w == 3) {
+                startRadio(song);
+            } else if (w == 4) {
+                previewSong(song);
+            } else if (w == 5) {
+                setRingtone(song);
+            } else if (w == 6) {
+                shareSong(song);
+            } else if (w == 7) {
+                showRateDialog(song);
+            } else if (w == 8) {
+                openTagEditor(song);
+            } else if (w == 9) {
+                showCutDialog(song);
+            } else if (w == 10) {
+                findCoverOnline(song);
+            } else {
+                confirmDelete(song);
+            }
+        });
+        root.addView(list);
+
+        dialog.setContentView(root);
+        Window win = dialog.getWindow();
+        if (win != null) {
+            win.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT);
+            win.setGravity(Gravity.BOTTOM);
+            win.setBackgroundDrawableResource(android.R.color.transparent);
+        }
+        dialog.show();
     }
 
     private void shareSong(Song s) {
@@ -4311,13 +4479,22 @@ public class MainActivity extends Activity implements Player.Listener {
             use.setOnClickListener(v -> {
                 toast("Downloading cover…");
                 CoverFetcher.download(c.imageUrl, data -> {
-                    if (data == null || !CoverCache.save(this, song.id, data)) {
+                    if (data == null) {
                         toast("Couldn't download that cover");
                         return;
                     }
-                    toast("Cover saved");
-                    Song cur = Player.get().current();
-                    if (cur != null && cur.id == song.id) refreshNowPlaying();
+                    new Thread(() -> {
+                        boolean saved = CoverCache.save(this, song.id, data);
+                        runOnUiThread(() -> {
+                            if (!saved) {
+                                toast("Couldn't download that cover");
+                                return;
+                            }
+                            toast("Cover saved");
+                            Song cur = Player.get().current();
+                            if (cur != null && cur.id == song.id) refreshNowPlaying();
+                        });
+                    }, "cover-save").start();
                 });
                 dlg.dismiss();
             });
@@ -4405,47 +4582,64 @@ public class MainActivity extends Activity implements Player.Listener {
     }
 
     private void openDuplicates() {
-        List<DupFinder.Entry> es = new ArrayList<>();
-        for (int i = 0; i < allSongs.size(); i++) {
-            Song s = allSongs.get(i);
-            es.add(new DupFinder.Entry(s.title, s.artist, s.durationMs, i));
-        }
-        List<DupFinder.Group> groups = DupFinder.findDuplicates(es);
-        if (groups.isEmpty()) {
-            toast("No duplicates found");
-            return;
-        }
-        dupList.removeAllViews();
-        int total = 0;
-        for (DupFinder.Group g : groups) {
-            total += g.members.size();
-            Song first = allSongs.get(g.members.get(0).index);
-            TextView h = new TextView(this);
-            h.setText(first.title + " — " + first.artist
-                    + "   ·   " + g.members.size() + " copies");
-            h.setTextColor(getColor(R.color.spotify_white));
-            h.setTextSize(15);
-            h.setTypeface(null, android.graphics.Typeface.BOLD);
-            LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            hlp.topMargin = (int) dp(18);
-            hlp.bottomMargin = (int) dp(4);
-            h.setLayoutParams(hlp);
-            dupList.addView(h);
-            for (DupFinder.Entry e : g.members) {
-                if (e.index >= 0 && e.index < allSongs.size()) {
-                    dupList.addView(dupRow(allSongs.get(e.index)));
+        final List<Song> songs = new ArrayList<>(allSongs);
+        new Thread(() -> {
+            List<DupFinder.Entry> es = new ArrayList<>();
+            for (int i = 0; i < songs.size(); i++) {
+                Song s = songs.get(i);
+                es.add(new DupFinder.Entry(s.title, s.artist, s.durationMs, i));
+            }
+            final List<DupFinder.Group> groups = DupFinder.findDuplicates(es);
+            if (groups.isEmpty()) {
+                toast("No duplicates found");
+                return;
+            }
+            final List<Object[]> rows = new ArrayList<>();
+            int total = 0;
+            for (DupFinder.Group g : groups) {
+                total += g.members.size();
+                Song first = songs.get(g.members.get(0).index);
+                final String header = first.title + " — " + first.artist
+                        + "   ·   " + g.members.size() + " copies";
+                for (DupFinder.Entry e : g.members) {
+                    if (e.index >= 0 && e.index < songs.size()) {
+                        Song s = songs.get(e.index);
+                        rows.add(new Object[]{s, dupDetails(s), header});
+                    }
                 }
             }
-        }
-        dupSub.setText(groups.size() + (groups.size() == 1 ? " group" : " groups")
-                + " · " + total + " songs");
-        dupView.setVisibility(View.VISIBLE);
-        dupView.setAlpha(0f);
-        dupView.setTranslationY(dp(700));
-        dupView.animate().alpha(1f).translationY(0f).setDuration(450)
-                .setInterpolator(new android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f))
-                .start();
+            final int totalFinal = total;
+            runOnUiThread(() -> {
+                dupList.removeAllViews();
+                String lastHeader = null;
+                for (Object[] row : rows) {
+                    String header = (String) row[2];
+                    if (!header.equals(lastHeader)) {
+                        TextView h = new TextView(this);
+                        h.setText(header);
+                        h.setTextColor(getColor(R.color.spotify_white));
+                        h.setTextSize(15);
+                        h.setTypeface(null, android.graphics.Typeface.BOLD);
+                        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        hlp.topMargin = (int) dp(18);
+                        hlp.bottomMargin = (int) dp(4);
+                        h.setLayoutParams(hlp);
+                        dupList.addView(h);
+                        lastHeader = header;
+                    }
+                    dupList.addView(dupRow((Song) row[0], (String) row[1]));
+                }
+                dupSub.setText(groups.size() + (groups.size() == 1 ? " group" : " groups")
+                        + " · " + totalFinal + " songs");
+                dupView.setVisibility(View.VISIBLE);
+                dupView.setAlpha(0f);
+                dupView.setTranslationY(dp(700));
+                dupView.animate().alpha(1f).translationY(0f).setDuration(450)
+                        .setInterpolator(new android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f))
+                        .start();
+            });
+        }).start();
     }
 
     private void closeDuplicates() {
@@ -4460,6 +4654,10 @@ public class MainActivity extends Activity implements Player.Listener {
     }
 
     private LinearLayout dupRow(final Song s) {
+        return dupRow(s, dupDetails(s));
+    }
+
+    private LinearLayout dupRow(final Song s, String detailsText) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -4480,7 +4678,7 @@ public class MainActivity extends Activity implements Player.Listener {
         title.setMaxLines(1);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         TextView details = new TextView(this);
-        details.setText(dupDetails(s));
+        details.setText(detailsText);
         details.setTextColor(getColor(R.color.spotify_gray));
         details.setTextSize(11);
         details.setMaxLines(2);
@@ -4779,6 +4977,7 @@ public class MainActivity extends Activity implements Player.Listener {
                 openPanel(7, -1);
                 break;
             case "shuffle":
+                if (allSongs.isEmpty()) return;
                 Player.get().setShuffle(true);
                 int start = new java.util.Random().nextInt(allSongs.size());
                 Player.get().play(this, allSongs, start);
@@ -4981,6 +5180,7 @@ public class MainActivity extends Activity implements Player.Listener {
 
     private androidx.media3.exoplayer.ExoPlayer previewExo;
     private boolean previewWasPlaying = false;
+    private final Runnable previewStop = () -> stopPreview(true);
 
     private void previewSong(Song s) {
         stopPreview(false);
@@ -5008,7 +5208,7 @@ public class MainActivity extends Activity implements Player.Listener {
                             }
                             exo.play();
                         } catch (Exception ignored) {}
-                        ticker.postDelayed(() -> stopPreview(true), 15000);
+                        ticker.postDelayed(previewStop, 15000);
                     }
                 }
 
@@ -5025,6 +5225,7 @@ public class MainActivity extends Activity implements Player.Listener {
     }
 
     private void stopPreview(boolean resume) {
+        ticker.removeCallbacks(previewStop);
         if (previewExo != null) {
             try {
                 previewExo.stop();
@@ -5093,15 +5294,19 @@ public class MainActivity extends Activity implements Player.Listener {
                         android.widget.Toast.LENGTH_SHORT).show();
             }
         } else {
-            try {
-                int n = getContentResolver().delete(s.uri, null, null);
-                if (n > 0) afterDelete(s);
-                else android.widget.Toast.makeText(this, "Delete failed",
-                        android.widget.Toast.LENGTH_SHORT).show();
-            } catch (Exception e) {
-                android.widget.Toast.makeText(this, "Delete failed",
-                        android.widget.Toast.LENGTH_SHORT).show();
-            }
+            new Thread(() -> {
+                try {
+                    int n = getContentResolver().delete(s.uri, null, null);
+                    runOnUiThread(() -> {
+                        if (n > 0) afterDelete(s);
+                        else android.widget.Toast.makeText(this, "Delete failed",
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> android.widget.Toast.makeText(this, "Delete failed",
+                            android.widget.Toast.LENGTH_SHORT).show());
+                }
+            }).start();
         }
     }
 
@@ -5152,11 +5357,15 @@ public class MainActivity extends Activity implements Player.Listener {
     private boolean dragMoved = false;
     private final android.os.Handler dragHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable dragStarter = () -> dragArmed = true;
+    private final Runnable dragStarter = () -> {
+        dragArmed = true;
+        panelList.cancelLongPress();
+    };
 
     private void cancelDrag() {
         dragHandler.removeCallbacks(dragStarter);
         dragArmed = false;
+        dragMoved = false;
         dragPos = -1;
     }
 
@@ -5196,7 +5405,10 @@ public class MainActivity extends Activity implements Player.Listener {
     protected void onDestroy() {
         super.onDestroy();
         ticker.removeCallbacks(tick);
+        ticker.removeCallbacks(previewStop);
         Player.get().setOnEqRouteChanged(null);
+        Player.get().setListener(null);
+        SongAdapter.ratingSource = null;
         if (probeEq != null) {
             try { probeEq.release(); } catch (Exception ignored) {}
             probeEq = null;

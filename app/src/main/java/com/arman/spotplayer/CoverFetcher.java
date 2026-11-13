@@ -15,6 +15,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Online cover search, opt-in only. Deezer's public search API first
@@ -43,12 +45,13 @@ public final class CoverFetcher {
     }
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
 
     private CoverFetcher() {}
 
     public static void search(Context ctx, String artist, String title,
                               SearchCallback cb) {
-        new Thread(() -> {
+        EXECUTOR.execute(() -> {
             List<Candidate> out = new ArrayList<>();
             try {
                 out.addAll(fromDeezer(artist, title));
@@ -64,11 +67,11 @@ public final class CoverFetcher {
                     cb.onResult(res);
                 } catch (Throwable ignored) {}
             });
-        }).start();
+        });
     }
 
     public static void download(String imageUrl, BytesCallback cb) {
-        new Thread(() -> {
+        EXECUTOR.execute(() -> {
             byte[] data = null;
             try {
                 data = httpBytes(imageUrl);
@@ -79,7 +82,7 @@ public final class CoverFetcher {
                     cb.onBytes(out);
                 } catch (Throwable ignored) {}
             });
-        }).start();
+        });
     }
 
     // ----- Deezer (primary) -----
@@ -100,8 +103,9 @@ public final class CoverFetcher {
                 String img = album.optString("cover_big", "");
                 if (img.isEmpty()) img = album.optString("cover_medium", "");
                 if (img.isEmpty()) continue;
-                String label = album.optString("title", "") + " — "
-                        + t.optJSONObject("artist").optString("name", "");
+                JSONObject a = t.optJSONObject("artist");
+                String artistName = a == null ? "" : a.optString("name", "");
+                String label = album.optString("title", "") + " — " + artistName;
                 out.add(new Candidate(img, label));
             }
         } catch (Exception ignored) {}

@@ -7,6 +7,8 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.os.Handler;
+import android.os.Looper;
 import android.net.Uri;
 import android.provider.MediaStore;
 import android.util.LruCache;
@@ -21,7 +23,12 @@ import java.util.concurrent.Executors;
 public class MusicLibrary {
 
     private static final Uri ALBUM_ART_URI = Uri.parse("content://media/external/audio/albumart");
-    private static final LruCache<Long, Bitmap> artCache = new LruCache<>(48);
+    private static final LruCache<Long, Bitmap> artCache = new LruCache<Long, Bitmap>(8 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(Long key, Bitmap value) {
+            return value == null ? 0 : value.getByteCount();
+        }
+    };
     private static final LruCache<Long, Integer> tintCache = new LruCache<>(48);
     private static final ExecutorService artExecutor = Executors.newFixedThreadPool(3);
 
@@ -127,10 +134,12 @@ public class MusicLibrary {
         return artCache.get(albumId);
     }
 
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
     public static void loadArtAsync(Context ctx, long albumId, ArtCallback cb) {
         Bitmap hit = artCache.get(albumId);
         if (hit != null) {
-            cb.onArt(albumId, hit);
+            MAIN.post(() -> cb.onArt(albumId, hit));
             return;
         }
         final Context app = ctx.getApplicationContext();
@@ -138,7 +147,7 @@ public class MusicLibrary {
             Bitmap bmp = decodeArt(app, albumId);
             if (bmp != null) {
                 artCache.put(albumId, bmp);
-                cb.onArt(albumId, bmp);
+                MAIN.post(() -> cb.onArt(albumId, bmp));
             }
         });
     }

@@ -49,10 +49,9 @@ public final class CoverCache {
                 }
                 return true;
             }
-            try (FileOutputStream out = new FileOutputStream(f)) {
-                out.write(data);
-            }
-            return true;
+            // Corrupt/unsupported data: don't write, and remove any poisoned entry.
+            f.delete();
+            return false;
         } catch (Exception e) {
             return false;
         }

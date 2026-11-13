@@ -37,11 +37,12 @@ public final class ReplayGain {
         boolean any = false;
 
         void set(String key, float v) {
-            any = true;
             if (key.equals("REPLAYGAIN_TRACK_GAIN")) trackDb = v;
             else if (key.equals("REPLAYGAIN_ALBUM_GAIN")) albumDb = v;
             else if (key.equals("REPLAYGAIN_TRACK_PEAK")) trackPeak = v;
             else if (key.equals("REPLAYGAIN_ALBUM_PEAK")) albumPeak = v;
+            else return;
+            any = true;
         }
     }
 
@@ -70,8 +71,10 @@ public final class ReplayGain {
         }
         EXEC.execute(() -> {
             Rg rg = parse(app, song);
+            boolean ok = rg != null
+                    && (!Float.isNaN(rg.trackDb) || !Float.isNaN(rg.albumDb));
             SharedPreferences.Editor e = p.edit()
-                    .putBoolean("g_" + id + "_ok", true);
+                    .putBoolean("g_" + id + "_ok", ok);
             if (rg != null) {
                 e.putFloat("g_" + id + "_t", rg.trackDb)
                  .putFloat("g_" + id + "_a", rg.albumDb)
@@ -123,7 +126,7 @@ public final class ReplayGain {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[65536];
             int n;
-            int cap = 12 * 1024 * 1024;
+            int cap = 64 * 1024 * 1024; // raised from 12MB: multi-MB embedded artwork can push real tags past the old cap
             while ((n = in.read(buf)) > 0 && out.size() < cap) out.write(buf, 0, n);
             d = out.toByteArray();
         } catch (Exception e) {
@@ -163,6 +166,12 @@ public final class ReplayGain {
             int tagSize = ver == 4 ? syncsafe(d, 6) : be32(d, 6);
             int end = Math.min(d.length, 10 + tagSize);
             int pos = 10;
+            if (ver >= 3 && (d[5] & 0x40) != 0) {
+                if (d.length < 14) return;
+                int extLen = ver == 4 ? syncsafe(d, 10) : 4 + be32(d, 10);
+                if (extLen <= 0 || 10 + extLen > end) return;
+                pos += extLen;
+            }
             while (pos + 10 <= end) {
                 String id = new String(d, pos, 4, StandardCharsets.ISO_8859_1);
                 if (id.charAt(0) == 0) break;
@@ -176,7 +185,7 @@ public final class ReplayGain {
 
     private static void parseId3v22(byte[] d, Rg rg) {
         try {
-            int tagSize = ((d[6] & 0xFF) << 16) | ((d[7] & 0xFF) << 8) | (d[8] & 0xFF);
+            int tagSize = syncsafe(d, 6);
             int end = Math.min(d.length, 10 + tagSize);
             int pos = 10;
             while (pos + 6 <= end) {

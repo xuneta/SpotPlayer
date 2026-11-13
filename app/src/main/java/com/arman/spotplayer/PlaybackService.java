@@ -33,6 +33,7 @@ public class PlaybackService extends Service implements Player.Listener {
 
     private static final String CHANNEL_ID = "playback";
     private static final int NOTIF_ID = 1001;
+    private boolean isForeground = false;
 
     private MediaSession session;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -72,7 +73,12 @@ public class PlaybackService extends Service implements Player.Listener {
             if (c == 1) {
                 Player.get().toggle(PlaybackService.this);
             } else if (c == 2) {
-                doHookAction(Player.K_BTN_DOUBLE, 0);
+                int d = 0;
+                try {
+                    d = getSharedPreferences(Player.FX, MODE_PRIVATE).getInt(Player.K_BTN_DOUBLE, 0);
+                } catch (Exception ignored) {}
+                if (d == 2) Player.get().toggle(PlaybackService.this);
+                else doHookAction(Player.K_BTN_DOUBLE, 0);
             } else if (c >= 3) {
                 doHookAction(Player.K_BTN_TRIPLE, 1);
             }
@@ -156,7 +162,7 @@ public class PlaybackService extends Service implements Player.Listener {
                     android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY));
         } catch (Exception ignored) {}
         Player.get().setServiceListener(this);
-        startForeground(NOTIF_ID, buildNotification());
+        promoteToForeground();
         // If the service is (re)created while a song is already loaded,
         // initialize the session/notification for it right away instead of
         // waiting for the next track change.
@@ -195,7 +201,7 @@ public class PlaybackService extends Service implements Player.Listener {
                     break;
                 case ACTION_STOP:
                     p.stopFully(this);
-                    stopForeground(true);
+                    demoteFromForeground(true);
                     stopSelf();
                     return START_NOT_STICKY;
                 default:
@@ -203,11 +209,11 @@ public class PlaybackService extends Service implements Player.Listener {
             }
         }
         if (Player.get().current() == null) {
-            stopForeground(true);
+            demoteFromForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         }
-        startForeground(NOTIF_ID, buildNotification());
+        promoteToForeground();
         return START_STICKY;
     }
 
@@ -255,7 +261,7 @@ public class PlaybackService extends Service implements Player.Listener {
 
                 main.removeCallbacks(stateTicker);
                 tickerOn = false;
-                stopForeground(true);
+                demoteFromForeground(true);
                 stopSelf();
             });
             return;
@@ -312,7 +318,6 @@ public class PlaybackService extends Service implements Player.Listener {
             try {
                 Song cur = Player.get().current();
                 if (cur != null && Player.get().isPlaying()) {
-                    updateMetadata(cur);
                     updatePlaybackState();
                     main.postDelayed(this, 2000);
                     return;
@@ -330,6 +335,35 @@ public class PlaybackService extends Service implements Player.Listener {
         main.postDelayed(stateTicker, 1200);
     }
 
+    // Promote to a foreground service. On Android 12+ startForeground()
+    // throws ForegroundServiceStartNotAllowedException when the app is in
+    // the background — e.g. the service was demoted on pause (so the
+    // notification can be swiped away) and playback resumes from the
+    // notification or a headset button. Fall back to a plain notification
+    // update so playback keeps going instead of crashing.
+    private void demoteFromForeground(boolean removeNotification) {
+        if (isForeground) {
+            isForeground = false;
+            stopForeground(removeNotification);
+        } else if (removeNotification) {
+            // Never foregrounded (promote fell back to a plain notify):
+            // stopForeground would be a no-op, so cancel the notification directly.
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) manager.cancel(NOTIF_ID);
+        }
+    }
+
+    private void promoteToForeground() {
+        try {
+            startForeground(NOTIF_ID, buildNotification());
+            isForeground = true;
+        } catch (android.app.ForegroundServiceStartNotAllowedException e) {
+            isForeground = false;
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) manager.notify(NOTIF_ID, buildNotification());
+        }
+    }
+
     @Override
     public void onPlayStateChanged(boolean playing) {
         if (destroyed) return;
@@ -340,7 +374,7 @@ public class PlaybackService extends Service implements Player.Listener {
             // Read the latest state rather than trusting a queued callback's value.
             if (Player.get().isPlaying()) {
                 // Back to foreground while playing so the system keeps playback alive.
-                startForeground(NOTIF_ID, buildNotification());
+                promoteToForeground();
                 updateAll();
                 ensureTicker();
             } else {
@@ -350,7 +384,7 @@ public class PlaybackService extends Service implements Player.Listener {
                 // notification cannot be swiped away even with ongoing=false.
                 // stopForeground(false) keeps it posted as an ordinary
                 // notification, which IS dismissible (delete intent = ACTION_STOP).
-                stopForeground(false);
+                demoteFromForeground(false);
                 updateAll();
             }
         });

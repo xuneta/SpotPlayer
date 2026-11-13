@@ -23,7 +23,7 @@ public class SongAdapter extends ArrayAdapter<Song> {
 
     public void setSongs(List<Song> songs) {
         clear();
-        addAll(songs);
+        if (songs != null) addAll(songs);
         notifyDataSetChanged();
     }
 

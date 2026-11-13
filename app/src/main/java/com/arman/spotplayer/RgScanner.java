@@ -76,36 +76,44 @@ public final class RgScanner {
         libScanRunning = true;
         libScanCancel = false;
         final Context app = ctx.getApplicationContext();
-        EXEC.execute(() -> {
-            List<Song> work = new ArrayList<>();
-            if (library != null) {
-                for (Song s : library) {
-                    if (!ReplayGain.hasAnyValue(app, s.id) && !hasScanFailed(app, s.id)) {
-                        work.add(s);
-                    }
-                }
-            }
-            int total = work.size(), done = 0, ok = 0, fail = 0;
-            for (Song s : work) {
-                if (libScanCancel) break;
+        try {
+            EXEC.execute(() -> {
                 try {
-                    if (scanOne(app, s, library) != null) ok++; else fail++;
-                } catch (Exception e) {
-                    fail++;
-                    markScanFailed(app, s.id);
+                    List<Song> work = new ArrayList<>();
+                    if (library != null) {
+                        for (Song s : library) {
+                            if (!ReplayGain.hasAnyValue(app, s.id) && !hasScanFailed(app, s.id)) {
+                                work.add(s);
+                            }
+                        }
+                    }
+                    int total = work.size(), done = 0, ok = 0, fail = 0;
+                    for (Song s : work) {
+                        if (libScanCancel) break;
+                        try {
+                            if (scanOne(app, s, library) != null) ok++; else fail++;
+                        } catch (Exception e) {
+                            fail++;
+                            markScanFailed(app, s.id);
+                        }
+                        done++;
+                        final int fd = done;
+                        MAIN.post(() -> cb.onProgress(fd, total));
+                    }
+                    final int fok = ok, ffail = fail;
+                    MAIN.post(() -> cb.onDone(fok, ffail));
+                } finally {
+                    libScanRunning = false;
                 }
-                done++;
-                final int fd = done;
-                MAIN.post(() -> cb.onProgress(fd, total));
-            }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
             libScanRunning = false;
-            final int fok = ok, ffail = fail;
-            MAIN.post(() -> cb.onDone(fok, ffail));
-        });
+        }
     }
 
     /** Decodes one song and stores its gain+peak. Null = skipped or failed. */
     static ScanResult scanOne(Context ctx, Song song, List<Song> library) {
+        libScanCancel = false; // clear stale cancel from a previous library scan
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         if (p.getBoolean("g_" + song.id + "_ok", false)) return null; // tags win
         DecodeResult d;
@@ -116,6 +124,7 @@ public final class RgScanner {
             return null;
         }
         if (d == null || d.blockRmsDb == null || d.blockRmsDb.length == 0) {
+            if (libScanCancel) return null; // cancelled by user, not a failure
             markScanFailed(ctx, song.id);
             return null;
         }
@@ -222,7 +231,8 @@ public final class RgScanner {
             codec.configure(fmt, null, null, 0);
             codec.start();
             try {
-                return decodeLoop(ex, codec, sampleRate, floatOut);
+                boolean[] floatOutHolder = { floatOut };
+                return decodeLoop(ex, codec, sampleRate, floatOutHolder, channels);
             } finally {
                 try { codec.stop(); } catch (Exception ignored) {}
                 codec.release();
@@ -233,8 +243,8 @@ public final class RgScanner {
     }
 
     private static DecodeResult decodeLoop(MediaExtractor ex, MediaCodec codec,
-                                           int sampleRate, boolean floatOut) {
-        final int blockSamples = Math.max(64, (int) (sampleRate * 0.05)); // 50 ms
+                                           int sampleRate, boolean[] floatOut, int channels) {
+        int blockSamples = Math.max(64, (int) (sampleRate * 0.05)) * channels; // 50 ms of frames
         List<Float> blocks = new ArrayList<>();
         double sumSq = 0;
         int n = 0;
@@ -244,6 +254,7 @@ public final class RgScanner {
         long deadline = System.currentTimeMillis() + 10 * 60 * 1000; // 10 min cap
         while (!sawOutputEos) {
             if (System.currentTimeMillis() > deadline) break;
+            if (libScanCancel) return null; // user cancelled: abort, no partial gain
             if (!sawInputEos) {
                 int in = codec.dequeueInputBuffer(10_000);
                 if (in >= 0) {
@@ -260,6 +271,28 @@ public final class RgScanner {
                 }
             }
             int out = codec.dequeueOutputBuffer(info, 10_000);
+            if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                MediaFormat ofmt = codec.getOutputFormat();
+                int enc = ofmt.containsKey(MediaFormat.KEY_PCM_ENCODING)
+                        ? ofmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        : android.media.AudioFormat.ENCODING_PCM_16BIT;
+                if (ofmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    channels = ofmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                }
+                if (channels < 1) channels = 1;
+                if (ofmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                    sampleRate = ofmt.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                }
+                if (enc == android.media.AudioFormat.ENCODING_PCM_FLOAT) {
+                    floatOut[0] = true;
+                } else if (enc == android.media.AudioFormat.ENCODING_PCM_16BIT) {
+                    floatOut[0] = false;
+                } else {
+                    return null; // unsupported output encoding
+                }
+                blockSamples = Math.max(64, (int) (sampleRate * 0.05)) * channels;
+                continue;
+            }
             if (out >= 0) {
                 if (info.size > 0) {
                     ByteBuffer b = codec.getOutputBuffer(out);
@@ -267,7 +300,7 @@ public final class RgScanner {
                         b.position(info.offset);
                         b.limit(info.offset + info.size);
                         b.order(ByteOrder.nativeOrder());
-                        if (floatOut) {
+                        if (floatOut[0]) {
                             while (b.remaining() >= 4) {
                                 float v = b.getFloat();
                                 float a = Math.abs(v);

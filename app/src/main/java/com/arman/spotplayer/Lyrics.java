@@ -175,23 +175,35 @@ public final class Lyrics {
                 | ((d[off + 2] & 0x7F) << 7) | (d[off + 3] & 0x7F);
     }
 
+    private static int be32(byte[] d, int off) {
+        return ((d[off] & 0xFF) << 24) | ((d[off + 1] & 0xFF) << 16)
+                | ((d[off + 2] & 0xFF) << 8) | (d[off + 3] & 0xFF);
+    }
+
     private static String parseId3(byte[] d) {
         try {
             int ver = d[3] & 0xFF;
-            int tagSize = syncsafe(d, 6);
+            int tagSize = ver == 3 ? be32(d, 6) : syncsafe(d, 6);
             int end = Math.min(d.length, 10 + tagSize);
             int pos = 10;
-            while (pos + 10 <= end) {
-                String id = new String(d, pos, 4, StandardCharsets.ISO_8859_1);
+            boolean v22 = ver == 2;
+            int hdrLen = v22 ? 6 : 10;
+            int idLen = v22 ? 3 : 4;
+            String lyricId = v22 ? "ULT" : "USLT";
+            while (pos + hdrLen <= end) {
+                String id = new String(d, pos, idLen, StandardCharsets.ISO_8859_1);
                 if (id.charAt(0) == 0) break;
-                int fsize = ver >= 4 ? syncsafe(d, pos + 4)
+                int fsize = v22
+                        ? ((d[pos + 3] & 0xFF) << 16) | ((d[pos + 4] & 0xFF) << 8)
+                        | (d[pos + 5] & 0xFF)
+                        : ver >= 4 ? syncsafe(d, pos + 4)
                         : ((d[pos + 4] & 0xFF) << 24) | ((d[pos + 5] & 0xFF) << 16)
                         | ((d[pos + 6] & 0xFF) << 8) | (d[pos + 7] & 0xFF);
-                if (fsize <= 0) break;
-                if (id.equals("USLT") && pos + 10 + fsize <= d.length) {
-                    return decodeUslt(d, pos + 10, fsize);
+                if (fsize <= 0 || pos + hdrLen + (long) fsize > end) break;
+                if (id.equals(lyricId)) {
+                    return decodeUslt(d, pos + hdrLen, fsize);
                 }
-                pos += 10 + fsize;
+                pos += hdrLen + fsize;
             }
         } catch (Exception ignored) {}
         return null;

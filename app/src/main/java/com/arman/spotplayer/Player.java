@@ -79,6 +79,8 @@ public class Player {
     public static final String K_PEQ_PRESET = "peq_preset";// -1 = custom
     public static final String K_HEADROOM = "auto_headroom"; // pull down by strongest EQ boost
     public static final String K_BALANCE = "balance";      // -50..50, 0 = center
+    public static final String K_VOCAL = "vocal";          // mid (center) gain 0..100, 100 = off
+    public static final String K_MUSIC = "music";          // side (stereo) gain 0..100, 100 = off
     public static final String K_AUTOEQ_NAME = "autoeq_name"; // selected AutoEq profile name (String)
     public static final String K_AUTOEQ_PRE = "autoeq_preamp"; // AutoEq profile preamp, millibels
     public static final String K_SKIP_SHORT = "skip_short_sec"; // skip tracks shorter than this (0=off)
@@ -92,6 +94,7 @@ public class Player {
     private ExoPlayer mp;
     private ExoPlayer mpNext;
     private BalanceProcessor balCur, balNext, balGap; // per-player channel gains
+    private MidSideProcessor msCur, msNext, msGap; // per-player mid/side gains
     private List<Song> queue = new ArrayList<>();
     private List<Song> library = new ArrayList<>(); // full song list (for scans/album lookups)
     private int index = -1;
@@ -269,13 +272,17 @@ public class Player {
         BalanceProcessor bp = new BalanceProcessor();
         bp.setGains(balL, balR);
         final BalanceProcessor proc = bp;
+        refreshMidSide();
+        MidSideProcessor msp = new MidSideProcessor();
+        msp.setGains(gainMid, gainSide);
+        final MidSideProcessor msProc = msp;
         RenderersFactory rf = new DefaultRenderersFactory(appCtx) {
             @Override
             protected AudioSink buildAudioSink(android.content.Context context,
                                                boolean enableFloatOutput,
                                                boolean enableAudioTrackPlaybackParams) {
                 return new DefaultAudioSink.Builder(context)
-                        .setAudioProcessors(new AudioProcessor[]{ proc })
+                        .setAudioProcessors(new AudioProcessor[]{ proc, msProc })
                         .build();
             }
         };
@@ -288,9 +295,9 @@ public class Player {
                 .setAudioAttributes(aa, false)
                 .setWakeMode(C.WAKE_MODE_LOCAL) // screen-off playback keeps the CPU awake
                 .build();
-        if (slot == 0) balCur = bp;
-        else if (slot == 1) balNext = bp;
-        else balGap = bp;
+        if (slot == 0) { balCur = bp; msCur = msp; }
+        else if (slot == 1) { balNext = bp; msNext = msp; }
+        else { balGap = bp; msGap = msp; }
         try {
             SharedPreferences sp = fxPrefs();
             if (sp != null) p.setSkipSilenceEnabled(sp.getBoolean(K_SILENCE, false));
@@ -333,6 +340,7 @@ public class Player {
     private BassBoost bassBoost;
     private DynamicsProcessing dynProc; // pro parametric EQ (10 bands) + limiter
     private float balL = 1f, balR = 1f; // cached stereo-balance channel factors
+    private float gainMid = 1f, gainSide = 1f; // cached mid/side factors
     private float volFactor = 1f;      // attenuation from normalization (<= 1)
     private float volFactorNext = 1f;
     private float currentVolume = 1f;
@@ -438,45 +446,25 @@ public class Player {
         if (balGap != null) balGap.setGains(balL, balR);
         if (fading) return; // fade timer owns mp/mpNext volumes until the transition ends
         if (mp != null) setPlayerVolume(mp, effVol());
-        if (mpGapless != null && gapReady) setPlayerVolume(mpGapless, volFactorGap);
+        if (mpGapless != null && gapReady) setPlayerVolume(mpGapless, volFactorGap * (ducked ? 0.25f : 1f));
     }
 
-    private final android.media.AudioManager.OnAudioFocusChangeListener focusListener =
-            change -> {
-                switch (change) {
-                    case android.media.AudioManager.AUDIOFOCUS_LOSS:
-                        resumeOnGain = false;
-                        if (wantsPlay() && appCtx != null) pause(appCtx);
-                        break;
-                    case android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
-                        resumeOnGain = wantsPlay();
-                        if (wantsPlay() && appCtx != null) pause(appCtx);
-                        break;
-                    case android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
-                        ducked = true;
-                        applyVolumeNow();
-                        break;
-                    case android.media.AudioManager.AUDIOFOCUS_GAIN:
-                        if (ducked) {
-                            ducked = false;
-                            applyVolumeNow();
-                        }
-                        if (pendingFocusPlay) {
-                            pendingFocusPlay = false;
-                            if (mp != null && !mp.getPlayWhenReady() && appCtx != null) {
-                                rampResume(appCtx);
-                            }
-                        }
-                        if (resumeOnGain) {
-                            resumeOnGain = false;
-                            // resume() also reverses a pause ramp still in flight
-                            if (appCtx != null) resume(appCtx);
-                        }
-                        break;
-                    default:
-                        break;
-                }
-            };
+    /** Refresh cached mid/side factors from K_VOCAL / K_MUSIC (0..100, 100 = off). */
+    private void refreshMidSide() {
+        SharedPreferences p = fxPrefs();
+        int v = p == null ? 100 : p.getInt(K_VOCAL, 100);
+        int m = p == null ? 100 : p.getInt(K_MUSIC, 100);
+        gainMid = Math.max(0f, Math.min(1f, v / 100f));
+        gainSide = Math.max(0f, Math.min(1f, m / 100f));
+    }
+
+    /** Mid/side-only change: push gains to every live engine's processor. */
+    public void applyMidSideNow() {
+        refreshMidSide();
+        if (msCur != null) msCur.setGains(gainMid, gainSide);
+        if (msNext != null) msNext.setGains(gainMid, gainSide);
+        if (msGap != null) msGap.setGains(gainMid, gainSide);
+    }
 
     private boolean ensureFocus() {
         if (appCtx == null) return false;
@@ -540,6 +528,12 @@ public class Player {
                 // Failed requests are not delayed requests. Only an actual
                 // transient-loss recovery automatically resumes playback.
                 if (shouldResume && appCtx != null) resume(appCtx);
+                if (pendingFocusPlay) {
+                    pendingFocusPlay = false;
+                    if (mp != null && !mp.getPlayWhenReady() && appCtx != null) {
+                        rampResume(appCtx);
+                    }
+                }
                 break;
             }
 
@@ -1006,7 +1000,7 @@ public class Player {
         } catch (Exception e) {
             releasePlayer();
             abandonFocus();
-            fireSong(song);
+            fireSong(null);
             fireState(false);
             saveSession();
             return;
@@ -1140,7 +1134,7 @@ public class Player {
                     }));
             g.setMediaItem(MediaItem.fromUri(ns.uri));
             applySpeed(g);
-            setPlayerVolume(g, volFactorGap);
+            setPlayerVolume(g, volFactorGap * (ducked ? 0.25f : 1f));
             g.prepare(); // stays paused (playWhenReady false): promoted on completion
             mpGapless = g;
             gapReady = true;
@@ -1148,6 +1142,7 @@ public class Player {
             if (g != null) { try { g.release(); } catch (Exception ignored) {} }
             mpGapless = null;
             balGap = null;
+            msGap = null;
             gapNextIndex = -1;
         }
     }
@@ -1157,6 +1152,7 @@ public class Player {
             try { mpGapless.release(); } catch (Exception ignored) {}
             mpGapless = null;
             balGap = null;
+            msGap = null;
         }
         gapNextIndex = -1;
         gapReady = false;
@@ -1188,6 +1184,8 @@ public class Player {
         index = incomingIndex;
         balCur = balGap;
         balGap = null;
+        msCur = msGap;
+        msGap = null;
 
         rampToken++;
         pauseRamp = false;
@@ -1410,6 +1408,7 @@ public class Player {
 
     public void pause(Context ctx) {
         if (ctx != null) appCtx = ctx.getApplicationContext();
+        tickHandler.removeCallbacks(fadeTickRunnable);
 
         pendingFocusPlay = false;
         resumeOnGain = false;
@@ -1443,6 +1442,7 @@ public class Player {
      * later. Listeners receive onSongChanged(null) + onPlayStateChanged(false).
      */
     public void stopFully(Context ctx) {
+        if (ctx == null) return;
         appCtx = ctx.getApplicationContext();
         cancelFade();
         rampToken++;
@@ -1718,8 +1718,10 @@ public class Player {
         // Dedicated ticker handler: wiping fadeHandler here used to also
         // kill the pause/resume ramp runnables that share it.
         tickHandler.removeCallbacksAndMessages(null);
-        tickHandler.postDelayed(this::fadeTick, 250);
+        tickHandler.postDelayed(fadeTickRunnable, 250);
     }
+
+    private final Runnable fadeTickRunnable = this::fadeTick;
 
     private void fadeTick() {
         if (mp == null) return;
@@ -1754,7 +1756,7 @@ public class Player {
         } catch (Exception ignored) {
         }
 
-        if (mp != null) tickHandler.postDelayed(this::fadeTick, 200);
+        if (mp != null) tickHandler.postDelayed(fadeTickRunnable, 200);
     }
 
     // ----- per-track bookmarks (AntennaPod rule): long tracks only -----
@@ -2030,6 +2032,8 @@ public class Player {
         mpNext = null;
         balCur = balNext;
         balNext = null;
+        msCur = msNext;
+        msNext = null;
 
         index = incomingIndex;
         fadeNextIndex = -1;
@@ -2077,6 +2081,7 @@ public class Player {
 
         mpNext = null;
         balNext = null;
+        msNext = null;
         fading = false;
         fadeNextIndex = -1;
         fadeAwaitReady = false;
@@ -2099,6 +2104,7 @@ public class Player {
             try { mpNext.release(); } catch (Exception ignored) {}
             mpNext = null;
             balNext = null;
+            msNext = null;
         }
     }
 
@@ -2345,10 +2351,14 @@ public class Player {
     /** Re-apply saved FX settings to the live effects (called by the EQ UI). */
     public void refreshAudioFx() {
         refreshBalance();
+        refreshMidSide();
 
         if (balCur != null) balCur.setGains(balL, balR);
         if (balNext != null) balNext.setGains(balL, balR);
         if (balGap != null) balGap.setGains(balL, balR);
+        if (msCur != null) msCur.setGains(gainMid, gainSide);
+        if (msNext != null) msNext.setGains(gainMid, gainSide);
+        if (msGap != null) msGap.setGains(gainMid, gainSide);
 
         Song song = current();
         if (song != null) {
@@ -2413,7 +2423,7 @@ public class Player {
                 if (gapNextIndex >= 0 && gapNextIndex < queue.size()
                         && queue.get(gapNextIndex).id == s.id && mpGapless != null) {
                     volFactorGap = combinedAttenuation(s);
-                    setPlayerVolume(mpGapless, volFactorGap);
+                    setPlayerVolume(mpGapless, volFactorGap * (ducked ? 0.25f : 1f));
                 }
             });
         }
@@ -2531,15 +2541,24 @@ public class Player {
                     .getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE);
             if (uri == null) { rp.release(); return; }
             rp.setDataSource(ctx, uri);
-            rp.setAudioStreamType(android.media.AudioManager.STREAM_ALARM);
+            rp.setAudioAttributes(new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build());
             rp.setLooping(true);
-            rp.prepare();
-            rp.start();
-            new android.os.Handler(android.os.Looper.getMainLooper())
-                    .postDelayed(() -> {
-                        try { rp.stop(); } catch (Exception ignored) {}
-                        try { rp.release(); } catch (Exception ignored) {}
-                    }, 60_000);
+            rp.setOnErrorListener((mp, what, extra) -> {
+                try { mp.release(); } catch (Exception ignored) {}
+                return true;
+            });
+            rp.setOnPreparedListener(mp -> {
+                mp.start();
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed(() -> {
+                            try { mp.stop(); } catch (Exception ignored) {}
+                            try { mp.release(); } catch (Exception ignored) {}
+                        }, 60_000);
+            });
+            rp.prepareAsync();
         } catch (Exception e) {
             try { rp.release(); } catch (Exception ignored) {}
         }
@@ -2606,6 +2625,9 @@ public class Player {
         balCur = null;
         balNext = null;
         balGap = null;
+        msCur = null;
+        msNext = null;
+        msGap = null;
 
         gapNextIndex = -1;
         gapReady = false;

@@ -55,7 +55,7 @@ public final class BalanceProcessor extends BaseAudioProcessor {
             out.flip();
             return;
         }
-        input.order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer in = input.duplicate().order(ByteOrder.LITTLE_ENDIAN);
         out.order(ByteOrder.LITTLE_ENDIAN);
         int channels = Math.max(1, channelCount);
         if (encoding == C.ENCODING_PCM_16BIT) {
@@ -63,22 +63,26 @@ public final class BalanceProcessor extends BaseAudioProcessor {
             for (int i = 0; i < n; i++) {
                 int ch = i % channels;
                 float g = ch == 0 ? gl : (ch == 1 ? gr : (gl + gr) / 2f);
-                short s = input.getShort();
+                short s = in.getShort();
                 int v = (int) (s * g);
                 if (v > 32767) v = 32767;
                 else if (v < -32768) v = -32768;
                 out.putShort((short) v);
             }
-            while (input.hasRemaining()) out.put(input.get());
+            while (in.hasRemaining()) out.put(in.get());
         } else { // ENCODING_PCM_FLOAT
             int n = remaining / 4;
             for (int i = 0; i < n; i++) {
                 int ch = i % channels;
                 float g = ch == 0 ? gl : (ch == 1 ? gr : (gl + gr) / 2f);
-                out.putFloat(input.getFloat() * g);
+                out.putFloat(in.getFloat() * g);
             }
-            while (input.hasRemaining()) out.put(input.get());
+            while (in.hasRemaining()) out.put(in.get());
         }
+        // The duplicate was consumed, not the pipeline buffer: mark the
+        // original input consumed exactly as the old code did (it read from
+        // input directly), so ExoPlayer's chain does not re-feed it.
+        input.position(input.limit());
         out.flip();
     }
 }

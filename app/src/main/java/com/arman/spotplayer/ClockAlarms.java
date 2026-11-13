@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.util.Log;
 
 import java.util.Calendar;
 
@@ -97,9 +98,16 @@ public final class ClockAlarms {
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent showPi = PendingIntent.getActivity(ctx, REQ_SHOW, show, flags);
+        boolean exact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms();
         try {
             am.setAlarmClock(new AlarmManager.AlarmClockInfo(t, showPi), pi);
-        } catch (Exception ignored) {}
+        } catch (SecurityException e) {
+            Log.w("ClockAlarms", "setAlarmClock failed, falling back", e);
+            try {
+                if (exact) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, pi);
+                else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, pi);
+            } catch (Exception ignored) {}
+        }
     }
 
     public static boolean canExact(Context ctx) {

@@ -57,7 +57,7 @@ final class SpotWidget {
 
     private static PendingIntent action(Context ctx, String action, int req) {
         Intent i = new Intent(ctx, PlaybackService.class).setAction(action);
-        return PendingIntent.getService(ctx, req, i,
+        return PendingIntent.getForegroundService(ctx, req, i,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 

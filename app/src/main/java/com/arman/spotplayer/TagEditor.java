@@ -130,7 +130,7 @@ public final class TagEditor {
                 int ver = d[3] & 0xFF;
                 int tagSize = ver == 4 ? syncsafe(d, 6)
                         : ver == 3 ? be32(d, 6)
-                        : ((d[6] & 0xFF) << 16) | ((d[7] & 0xFF) << 8) | (d[8] & 0xFF);
+                        : syncsafe(d, 6);
                 int off = 10 + tagSize;
                 if (off + 4 <= d.length && d[off] == 'f' && d[off + 1] == 'L'
                         && d[off + 2] == 'a' && d[off + 3] == 'C') return Format.OTHER;
@@ -181,21 +181,23 @@ public final class TagEditor {
         int ver = d[3] & 0xFF;
         if (ver < 2 || ver > 4) throw new IllegalArgumentException("id3 v" + ver);
         p.id3Ver = ver;
-        int flags = d[4] & 0xFF;
+        int flags = d[5] & 0xFF;
         if ((flags & 0x80) != 0) throw new IllegalArgumentException("unsynchronized tag");
         p.id3Flags = flags;
         int tagSize = ver == 4 ? syncsafe(d, 6)
                 : ver == 3 ? be32(d, 6)
-                : ((d[6] & 0xFF) << 16) | ((d[7] & 0xFF) << 8) | (d[8] & 0xFF);
+                : syncsafe(d, 6);
         int framesStart = 10;
         if (ver >= 3 && (flags & 0x40) != 0) {
             // extended header, preserved verbatim
+            if (d.length < 14) throw new IllegalArgumentException("truncated id3 header");
             int extSize = ver == 4 ? syncsafe(d, 10) : be32(d, 10);
-            if (extSize < 0 || 10 + extSize > d.length)
+            int extTotal = ver == 3 ? 4 + extSize : extSize;
+            if (extSize < 0 || extTotal < 0 || 10 + extTotal > d.length)
                 throw new IllegalArgumentException("bad ext header");
-            p.extHeader = new byte[extSize];
-            System.arraycopy(d, 10, p.extHeader, 0, extSize);
-            framesStart = 10 + extSize;
+            p.extHeader = new byte[extTotal];
+            System.arraycopy(d, 10, p.extHeader, 0, extTotal);
+            framesStart = 10 + extTotal;
         }
         int framesEnd = Math.min(d.length, 10 + tagSize);
         if ((flags & 0x10) != 0) framesEnd = Math.min(d.length, framesEnd); // footer lives after
@@ -245,7 +247,7 @@ public final class TagEditor {
         // Only rewrite frames we fully understand; flagged (compressed/encrypted)
         // editable frames make the tag uneditable instead of corrupted.
         boolean flagged = false;
-        for (byte b : flags) if (b != 0) { flagged = true; break; }
+        if (flags.length >= 2 && ((flags[1] & 0xE0) != 0)) flagged = true;
         String title = v22 ? "TT2" : "TIT2";
         String artist = v22 ? "TP1" : "TPE1";
         String album = v22 ? "TAL" : "TALB";
@@ -518,7 +520,7 @@ public final class TagEditor {
         for (int i = 0; i < entry.length; i++) {
             if (entry[i] == '=') { eq = i; break; }
         }
-        if (eq <= 0) return true; // malformed -> drop silently? no: preserve
+        if (eq <= 0) return false; // malformed -> preserve in unknownVorbis
         String key;
         try {
             key = new String(entry, 0, eq, StandardCharsets.UTF_8).trim().toUpperCase();
@@ -613,7 +615,7 @@ public final class TagEditor {
             emitV22Text(frames, "TCO", t.genre);
             emitV22Text(frames, "TYE", first4orEmpty(t.year));
             emitV22Text(frames, "TRK", trackString(t));
-            emitUslt(frames, t.lyrics, v22);
+            emitUslt(frames, t.lyrics, 2);
             emitApic(frames, t, p, v22);
         } else {
             emitV23Text(frames, p.id3Ver, "TIT2", t.title);
@@ -623,7 +625,7 @@ public final class TagEditor {
             emitV23Text(frames, p.id3Ver, "TCON", t.genre);
             emitV23Text(frames, p.id3Ver, p.id3Ver == 4 ? "TDRC" : "TYER", first4orEmpty(t.year));
             emitV23Text(frames, p.id3Ver, "TRCK", trackString(t));
-            emitUslt(frames, t.lyrics, false);
+            emitUslt(frames, t.lyrics, p.id3Ver);
             emitApic(frames, t, p, false);
         }
         // unknown frames preserved verbatim, in original order
@@ -658,11 +660,7 @@ public final class TagEditor {
         out.write(flags);
         if (p.id3Ver == 4) writeSyncsafe(out, tagSize);
         else if (p.id3Ver == 3) writeBe32(out, tagSize);
-        else {
-            out.write((tagSize >> 16) & 0xFF);
-            out.write((tagSize >> 8) & 0xFF);
-            out.write(tagSize & 0xFF);
-        }
+        else writeSyncsafe(out, tagSize);
         if (p.extHeader != null) out.write(p.extHeader, 0, p.extHeader.length);
         out.write(frames.toByteArray(), 0, frames.size());
         return out.toByteArray();
@@ -681,11 +679,12 @@ public final class TagEditor {
         return tot.isEmpty() ? n : n + "/" + tot;
     }
 
-    private static byte[] utf8TextBody(String s) {
+    private static byte[] textBody(String s, int ver) {
         ByteArrayOutputStream b = new ByteArrayOutputStream();
-        b.write(0x03); // UTF-8
+        b.write(ver <= 3 ? 0x01 : 0x03); // UTF-16 (BOM) for v2.2/v2.3, UTF-8 only for v2.4
         try {
-            byte[] u = s.getBytes(StandardCharsets.UTF_8);
+            byte[] u = ver <= 3 ? s.getBytes(StandardCharsets.UTF_16)
+                                : s.getBytes(StandardCharsets.UTF_8);
             b.write(u, 0, u.length);
         } catch (Exception ignored) {}
         return b.toByteArray();
@@ -693,7 +692,7 @@ public final class TagEditor {
 
     private static void emitV23Text(ByteArrayOutputStream out, int ver, String id, String val) {
         if (val == null || val.isEmpty()) return;
-        byte[] body = utf8TextBody(val);
+        byte[] body = textBody(val, ver);
         writeAscii(out, id, 4);
         if (ver == 4) writeSyncsafe(out, body.length);
         else writeBe32(out, body.length);
@@ -703,7 +702,7 @@ public final class TagEditor {
 
     private static void emitV22Text(ByteArrayOutputStream out, String id, String val) {
         if (val == null || val.isEmpty()) return;
-        byte[] body = utf8TextBody(val);
+        byte[] body = textBody(val, 2);
         writeAscii(out, id, 3);
         out.write((body.length >> 16) & 0xFF);
         out.write((body.length >> 8) & 0xFF);
@@ -711,17 +710,20 @@ public final class TagEditor {
         out.write(body, 0, body.length);
     }
 
-    private static void emitUslt(ByteArrayOutputStream out, String lyrics, boolean v22) {
+    private static void emitUslt(ByteArrayOutputStream out, String lyrics, int ver) {
         if (lyrics == null || lyrics.isEmpty()) return;
         ByteArrayOutputStream b = new ByteArrayOutputStream();
-        b.write(0x03); // UTF-8
+        b.write(ver <= 3 ? 0x01 : 0x03); // UTF-16 (BOM) for v2.2/v2.3, UTF-8 only for v2.4
         b.write('e'); b.write('n'); b.write('g');
-        b.write(0); // empty descriptor
+        if (ver <= 3) { b.write(0); } // UTF-16 empty descriptor: two zero bytes
+        b.write(0);
         try {
-            byte[] u = lyrics.getBytes(StandardCharsets.UTF_8);
+            byte[] u = ver <= 3 ? lyrics.getBytes(StandardCharsets.UTF_16)
+                                : lyrics.getBytes(StandardCharsets.UTF_8);
             b.write(u, 0, u.length);
         } catch (Exception ignored) {}
         byte[] body = b.toByteArray();
+        boolean v22 = ver == 2;
         String id = v22 ? "ULT" : "USLT";
         if (v22) {
             writeAscii(out, id, 3);
@@ -741,7 +743,7 @@ public final class TagEditor {
         if (t.removeCover) return; // explicit removal -> no frame
         if (t.cover != null) {
             body = buildApicBody(t.cover,
-                    t.coverMime != null ? t.coverMime : "image/jpeg", v22);
+                    t.coverMime != null ? t.coverMime : "image/jpeg", p.id3Ver);
         } else if (p.origApicBody != null) {
             body = p.origApicBody; // untouched: original bytes, byte-for-byte
         } else {
@@ -766,14 +768,16 @@ public final class TagEditor {
         out.write(body, 0, body.length);
     }
 
-    private static byte[] buildApicBody(byte[] pic, String mime, boolean v22) {
+    private static byte[] buildApicBody(byte[] pic, String mime, int ver) {
         ByteArrayOutputStream b = new ByteArrayOutputStream();
-        b.write(0x03); // UTF-8 description encoding
+        b.write(ver <= 3 ? 0x01 : 0x03); // UTF-16 (BOM) for v2.2/v2.3, UTF-8 only for v2.4
+        boolean v22 = ver == 2;
         if (v22) {
             String m3 = mime.equalsIgnoreCase("image/png") ? "PNG" : "JPG";
             writeAscii(b, m3, 3);
             b.write(0x03); // front cover
-            b.write(0); // empty description
+            if (ver <= 3) b.write(0); // UTF-16 empty description: two zero bytes
+            b.write(0);
         } else {
             try {
                 byte[] m = mime.getBytes(StandardCharsets.ISO_8859_1);
@@ -781,7 +785,8 @@ public final class TagEditor {
             } catch (Exception ignored) {}
             b.write(0);
             b.write(0x03); // front cover
-            b.write(0); // empty description
+            if (ver <= 3) b.write(0); // UTF-16 empty description: two zero bytes
+            b.write(0);
         }
         b.write(pic, 0, pic.length);
         return b.toByteArray();
@@ -932,7 +937,7 @@ public final class TagEditor {
         if (expected.removeCover) {
             if (got.cover != null) return false;
         } else if (expected.cover != null) {
-            if (got.cover == null || got.cover.length != expected.cover.length) return false;
+            if (got.cover == null || !java.util.Arrays.equals(got.cover, expected.cover)) return false;
         }
         return true;
     }

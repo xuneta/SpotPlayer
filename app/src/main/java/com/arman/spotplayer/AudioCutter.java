@@ -116,10 +116,13 @@ public final class AudioCutter {
         }
         int pos = 0;
         byte[] id3v2 = null;
-        if (src[0] == 'I' && src[1] == 'D' && src[2] == '3' && src.length >= 10) {
+        if (src[0] == 'I' && src[1] == 'D' && src[2] == '3') {
+            if (src.length < 10) {
+                throw new IllegalArgumentException("truncated ID3v2 tag");
+            }
             int size = ((src[6] & 0x7F) << 21) | ((src[7] & 0x7F) << 14)
                     | ((src[8] & 0x7F) << 7) | (src[9] & 0x7F);
-            pos = 10 + size;
+            pos = 10 + size; // size is syncsafe, at most 0x0FFFFFFF, so 10+size cannot overflow
             if (pos > src.length) {
                 throw new IllegalArgumentException("truncated ID3v2 tag");
             }
@@ -278,7 +281,7 @@ public final class AudioCutter {
         }
         if ((flags & 0x02) != 0) {
             if (q + 4 > frame.length) return;
-            putInt(frame, q, (int) newBytes);
+            putInt(frame, q, (int) Math.min(newBytes, 0xFFFFFFFFL));
         }
     }
 

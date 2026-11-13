@@ -78,6 +78,11 @@ public class Normalizer {
             dec.configure(fmt, null, null, 0);
             dec.start();
 
+            boolean floatOut = false;
+            if (fmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                floatOut = fmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        == android.media.AudioFormat.ENCODING_PCM_FLOAT;
+            }
             long maxSamples = (long) sampleRate * channels * 12; // ~12 seconds is enough
             long totalSamples = 0;
             double sumSq = 0;
@@ -108,9 +113,9 @@ public class Normalizer {
                         out.position(info.offset);
                         out.limit(info.offset + info.size);
                         out.order(ByteOrder.LITTLE_ENDIAN);
-                        int n = info.size / 2;
+                        int n = floatOut ? info.size / 4 : info.size / 2;
                         for (int i = 0; i < n; i++) {
-                            double v = out.getShort() / 32768.0;
+                            double v = floatOut ? out.getFloat() : out.getShort() / 32768.0;
                             sumSq += v * v;
                         }
                         totalSamples += n;
@@ -125,6 +130,12 @@ public class Normalizer {
                     if (nf.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                         channels = nf.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
                     }
+                    if (channels < 1) channels = 1;
+                    if (nf.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                        floatOut = nf.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                                == android.media.AudioFormat.ENCODING_PCM_FLOAT;
+                    }
+                    maxSamples = (long) sampleRate * channels * 12;
                 }
             }
             if (totalSamples < sampleRate) return 0f; // too little signal to judge

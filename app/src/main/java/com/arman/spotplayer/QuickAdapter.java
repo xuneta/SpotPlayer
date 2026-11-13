@@ -8,17 +8,23 @@ import android.widget.BaseAdapter;
 import android.widget.ImageView;
 import android.widget.TextView;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /** Spotify home-screen quick-pick cards (GridView). */
 public class QuickAdapter extends BaseAdapter {
 
     private final LayoutInflater inflater;
-    private final List<Song> songs;
+    private List<Song> songs;
 
     public QuickAdapter(Context ctx, List<Song> songs) {
         inflater = LayoutInflater.from(ctx);
-        this.songs = songs;
+        this.songs = (songs == null) ? new ArrayList<Song>() : new ArrayList<Song>(songs);
+    }
+
+    public void setSongs(List<Song> songs) {
+        this.songs = (songs == null) ? new ArrayList<Song>() : new ArrayList<Song>(songs);
+        notifyDataSetChanged();
     }
 
     public List<Song> getSongs() {

@@ -89,4 +89,6 @@
     <string name="auto_no_results_found_for_that_search">"No results found for that search."</string>
     <string name="auto_spotplayer">"SpotPlayer"</string>
     <string name="auto_pick_a_song">"Pick a song"</string>
+    <string name="vocal_label">"Vocals"</string>
+    <string name="music_label">"Music"</string>
 </resources>

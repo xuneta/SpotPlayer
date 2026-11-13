@@ -164,7 +164,7 @@ public final class Waveform {
 
     private static float[] decodeLoop(MediaExtractor ex, MediaCodec codec,
                                       int sampleRate, int channels, boolean floatOut) {
-        final int blockSamples = Math.max(64, sampleRate * BLOCK_MS / 1000);
+        int blockSamples = Math.max(64, sampleRate * BLOCK_MS / 1000);
         List<Float> blocks = new ArrayList<>();
         float blockPeak = 0f;
         int n = 0; // samples (frames) in current block
@@ -189,15 +189,29 @@ public final class Waveform {
                 }
             }
             int out = codec.dequeueOutputBuffer(info, 10_000);
-            if (out >= 0) {
+            if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                MediaFormat of = codec.getOutputFormat();
+                if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    channels = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                }
+                if (channels < 1) channels = 1;
+                if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                    sampleRate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                }
+                if (of.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                    floatOut = of.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            == android.media.AudioFormat.ENCODING_PCM_FLOAT;
+                }
+                blockSamples = Math.max(64, sampleRate * BLOCK_MS / 1000);
+            } else if (out >= 0) {
                 if (info.size > 0) {
                     ByteBuffer b = codec.getOutputBuffer(out);
                     if (b != null) {
                         b.position(info.offset);
                         b.limit(info.offset + info.size);
                         b.order(ByteOrder.nativeOrder());
-                        int frames = floatOut ? info.size / (4 * channels)
-                                : info.size / (2 * channels);
+                        int bytesPerFrame = floatOut ? 4 * channels : 2 * channels;
+                        int frames = info.size / bytesPerFrame;
                         for (int f = 0; f < frames; f++) {
                             float peak = 0f;
                             for (int c = 0; c < channels; c++) {

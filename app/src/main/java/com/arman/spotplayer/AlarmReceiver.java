@@ -2,6 +2,7 @@ package com.arman.spotplayer;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.util.Log;
 import android.content.Intent;
 import android.os.Build;
 
@@ -33,6 +34,6 @@ public class AlarmReceiver extends BroadcastReceiver {
             Intent i = new Intent(ctx, PlaybackService.class).setAction(action);
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
             else ctx.startService(i);
-        } catch (Exception ignored) {}
+        } catch (Exception e) { Log.e("AlarmReceiver", "Failed to start service", e); }
     }
 }

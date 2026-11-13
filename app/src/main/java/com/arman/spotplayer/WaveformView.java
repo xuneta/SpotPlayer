@@ -71,6 +71,8 @@ public class WaveformView extends View {
         float gap = 2f * getResources().getDisplayMetrics().density;
         float barW = (w - gap * (n - 1)) / n;
         if (barW < 1f) barW = 1f;
+        if (w <= 0) return;
+        n = Math.min(n, (int) ((w + gap) / (barW + gap)));
         float radius = barW / 2f;
         int playedBars = Math.round(progress * n);
         for (int i = 0; i < n; i++) {
@@ -104,6 +106,12 @@ public class WaveformView extends View {
                 }
                 return true;
             case MotionEvent.ACTION_UP:
+                if (dragging) {
+                    dragging = false;
+                    performClick();
+                    if (listener != null) listener.onSeekEnd();
+                }
+                return true;
             case MotionEvent.ACTION_CANCEL:
                 if (dragging) {
                     dragging = false;
