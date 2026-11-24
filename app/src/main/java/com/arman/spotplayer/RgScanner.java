@@ -158,15 +158,19 @@ public final class RgScanner {
         }
         if (members.size() < 2) return;
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        float[] refs = new float[members.size()];
-        for (int i = 0; i < members.size(); i++) {
-            Song m = members.get(i);
-            // Only when ALL members are scanned values can the album average
-            // be meaningful; tags stay untouched either way.
-            if (!p.getBoolean("g_" + m.id + "_scanned", false)) return;
-            refs[i] = p.getFloat("g_" + m.id + "_ref", Float.NaN);
-            if (Float.isNaN(refs[i])) return;
+        // Album gain from whatever members have been scanned. A member with
+        // embedded RG tags is never scanned ("tags win"), so requiring ALL
+        // members scanned meant one tagged track blocked album gain for the
+        // whole album. Tag-provided album gains still win: fill only missing ones.
+        List<Float> refList = new ArrayList<>();
+        for (Song m : members) {
+            if (!p.getBoolean("g_" + m.id + "_scanned", false)) continue;
+            float r = p.getFloat("g_" + m.id + "_ref", Float.NaN);
+            if (!Float.isNaN(r)) refList.add(r);
         }
+        if (refList.isEmpty()) return;
+        float[] refs = new float[refList.size()];
+        for (int i = 0; i < refs.length; i++) refs[i] = refList.get(i);
         float ag = RgScanMath.clampGainDb(RgScanMath.albumGainDb(refs));
         if (Float.isNaN(ag)) return;
         SharedPreferences.Editor e = p.edit();

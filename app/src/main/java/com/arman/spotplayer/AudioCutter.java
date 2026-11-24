@@ -300,7 +300,11 @@ public final class AudioCutter {
     /** File-name safe: strips characters Android/MediaStore reject in names. */
     public static String sanitizeFileName(String s) {
         if (s == null) return "cut";
-        String r = s.replaceAll("[\\\\/:*?\"<>|]", "").trim();
+        // Strip Unicode control/format chars first: BIDI overrides (U+202A-202E),
+        // zero-width spaces (U+200B) and friends pass the blocklist below but
+        // break MediaStore display/search.
+        String r = s.replaceAll("[\\p{Cc}\\p{Cf}]", "")
+                .replaceAll("[\\\\/:*?\"<>|]", "").trim();
         if (r.isEmpty()) r = "cut";
         if (r.length() > 80) r = r.substring(0, 80).trim();
         return r;

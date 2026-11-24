@@ -83,7 +83,10 @@ public class Normalizer {
                 floatOut = fmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         == android.media.AudioFormat.ENCODING_PCM_FLOAT;
             }
-            long maxSamples = (long) sampleRate * channels * 12; // ~12 seconds is enough
+            // Analyse the whole track: a fixed 12 s window missed the loudest
+            // section of long tracks/podcasts. The 20 s wall-clock deadline
+            // below still bounds the work.
+            long maxSamples = Long.MAX_VALUE;
             long totalSamples = 0;
             double sumSq = 0;
             boolean inputDone = false;
@@ -135,7 +138,7 @@ public class Normalizer {
                         floatOut = nf.getInteger(MediaFormat.KEY_PCM_ENCODING)
                                 == android.media.AudioFormat.ENCODING_PCM_FLOAT;
                     }
-                    maxSamples = (long) sampleRate * channels * 12;
+                    maxSamples = Long.MAX_VALUE; // whole track (see above)
                 }
             }
             if (totalSamples < sampleRate) return 0f; // too little signal to judge

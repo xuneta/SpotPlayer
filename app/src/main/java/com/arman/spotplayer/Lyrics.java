@@ -123,6 +123,25 @@ public final class Lyrics {
     // ----- sources -----
 
     private static String queryPath(Context ctx, Song song) {
+        // API 29+: MediaColumns.DATA is deprecated and returns null under
+        // scoped storage, so a sibling .lrc was silently never found.
+        // RELATIVE_PATH + DISPLAY_NAME still resolve shared-storage files.
+        try (Cursor c = ctx.getContentResolver().query(song.uri,
+                new String[]{MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.RELATIVE_PATH}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int dn = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+                int rp = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH);
+                String name = dn >= 0 ? c.getString(dn) : null;
+                String rel = rp >= 0 ? c.getString(rp) : null;
+                if (name != null && rel != null) {
+                    File f = new File(android.os.Environment.getExternalStorageDirectory(),
+                            rel + name);
+                    if (f.exists()) return f.getAbsolutePath();
+                }
+            }
+        } catch (Exception ignored) {}
+        // Legacy fallback: direct file Uris and pre-29 devices.
         try (Cursor c = ctx.getContentResolver().query(song.uri,
                 new String[]{MediaStore.MediaColumns.DATA}, null, null, null)) {
             if (c != null && c.moveToFirst()) {
