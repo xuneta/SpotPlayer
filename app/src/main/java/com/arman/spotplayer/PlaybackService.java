@@ -11,6 +11,7 @@ import android.graphics.drawable.Icon;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -357,10 +358,19 @@ public class PlaybackService extends Service implements Player.Listener {
         try {
             startForeground(NOTIF_ID, buildNotification());
             isForeground = true;
-        } catch (android.app.ForegroundServiceStartNotAllowedException e) {
-            isForeground = false;
-            NotificationManager manager = getSystemService(NotificationManager.class);
-            if (manager != null) manager.notify(NOTIF_ID, buildNotification());
+        } catch (RuntimeException e) {
+            // ForegroundServiceStartNotAllowedException only exists on API 31+;
+            // match it by class name so pre-Android-12 runtimes never load the
+            // class (referencing it directly can break verification there).
+            if (Build.VERSION.SDK_INT >= 31
+                    && "android.app.ForegroundServiceStartNotAllowedException"
+                            .equals(e.getClass().getName())) {
+                isForeground = false;
+                NotificationManager manager = getSystemService(NotificationManager.class);
+                if (manager != null) manager.notify(NOTIF_ID, buildNotification());
+                return;
+            }
+            throw e;
         }
     }
 

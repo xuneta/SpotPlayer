@@ -129,7 +129,7 @@ public final class TagEditor {
             try {
                 int ver = d[3] & 0xFF;
                 int tagSize = ver == 4 ? syncsafe(d, 6)
-                        : ver == 3 ? be32(d, 6)
+                        : ver == 3 ? syncsafe(d, 6)
                         : syncsafe(d, 6);
                 int off = 10 + tagSize;
                 if (off + 4 <= d.length && d[off] == 'f' && d[off + 1] == 'L'
@@ -184,8 +184,9 @@ public final class TagEditor {
         int flags = d[5] & 0xFF;
         if ((flags & 0x80) != 0) throw new IllegalArgumentException("unsynchronized tag");
         p.id3Flags = flags;
+        // header tag size is always syncsafe (v2.3 too; only frame sizes differ)
         int tagSize = ver == 4 ? syncsafe(d, 6)
-                : ver == 3 ? be32(d, 6)
+                : ver == 3 ? syncsafe(d, 6)
                 : syncsafe(d, 6);
         int framesStart = 10;
         if (ver >= 3 && (flags & 0x40) != 0) {
@@ -200,7 +201,6 @@ public final class TagEditor {
             framesStart = 10 + extTotal;
         }
         int framesEnd = Math.min(d.length, 10 + tagSize);
-        if ((flags & 0x10) != 0) framesEnd = Math.min(d.length, framesEnd); // footer lives after
         p.audioOffset = 10L + tagSize + (((flags & 0x10) != 0) ? 10 : 0);
         boolean v22 = ver == 2;
         int pos = framesStart;
@@ -659,7 +659,7 @@ public final class TagEditor {
         flags &= ~0x10; // no footer on write
         out.write(flags);
         if (p.id3Ver == 4) writeSyncsafe(out, tagSize);
-        else if (p.id3Ver == 3) writeBe32(out, tagSize);
+        else if (p.id3Ver == 3) writeSyncsafe(out, tagSize);
         else writeSyncsafe(out, tagSize);
         if (p.extHeader != null) out.write(p.extHeader, 0, p.extHeader.length);
         out.write(frames.toByteArray(), 0, frames.size());
@@ -732,7 +732,8 @@ public final class TagEditor {
             out.write(body.length & 0xFF);
         } else {
             writeAscii(out, id, 4);
-            writeBe32(out, body.length);
+            if (ver == 4) writeSyncsafe(out, body.length);
+            else writeBe32(out, body.length);
             out.write(0); out.write(0);
         }
         out.write(body, 0, body.length);

@@ -6,6 +6,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -119,28 +120,61 @@ public final class ReplayGain {
 
     // ----- tag parsing -----
 
+    // Walk bounds so tag parsing streams from the file instead of buffering it:
+    // ID3/FLAC/Ogg metadata all live at the start, and embedded artwork (the
+    // reason the old 12MB read cap was raised) is skipped, never buffered.
+    private static final int ID3_WALK_CAP = 64 * 1024 * 1024;
+    private static final int FLAC_WALK_CAP = 64 * 1024 * 1024;
+    private static final int OGG_SCAN_CAP = 4 * 1024 * 1024;
+    private static final int TXXX_BODY_CAP = 64 * 1024;
+
     private static Rg parse(Context ctx, Song song) {
-        byte[] d;
         try (InputStream in = ctx.getContentResolver().openInputStream(song.uri)) {
             if (in == null) return null;
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[65536];
-            int n;
-            int cap = 64 * 1024 * 1024; // raised from 12MB: multi-MB embedded artwork can push real tags past the old cap
-            while ((n = in.read(buf)) > 0 && out.size() < cap) out.write(buf, 0, n);
-            d = out.toByteArray();
+            Rg rg = new Rg();
+            byte[] head = new byte[10];
+            int got = readFully(in, head, 0, 4);
+            if (got >= 3 && head[0] == 'I' && head[1] == 'D' && head[2] == '3') {
+                if (got == 4 && readFully(in, head, 4, 6) == 6) parseId3(in, head, rg);
+            } else if (got == 4 && head[0] == 'f' && head[1] == 'L'
+                    && head[2] == 'a' && head[3] == 'C') {
+                parseFlac(in, rg);
+            } else if (got == 4 && head[0] == 'O' && head[1] == 'g'
+                    && head[2] == 'g' && head[3] == 'S') {
+                parseOgg(in, head, rg);
+            }
+            return rg.any ? rg : null;
         } catch (Exception e) {
             return null;
         }
-        Rg rg = new Rg();
-        if (d.length >= 3 && d[0] == 'I' && d[1] == 'D' && d[2] == '3') {
-            parseId3(d, rg);
-        } else if (d.length >= 4 && d[0] == 'f' && d[1] == 'L' && d[2] == 'a' && d[3] == 'C') {
-            parseFlac(d, rg);
-        } else if (d.length >= 4 && d[0] == 'O' && d[1] == 'g' && d[2] == 'g' && d[3] == 'S') {
-            parseOgg(d, rg);
+    }
+
+    /** Reads exactly b.length bytes (or fewer at EOF); returns bytes read. */
+    private static int readFully(InputStream in, byte[] b, int off, int len)
+            throws IOException {
+        int got = 0;
+        while (got < len) {
+            int n = in.read(b, off + got, len - got);
+            if (n < 0) break;
+            got += n;
         }
-        return rg.any ? rg : null;
+        return got;
+    }
+
+    private static int readFully(InputStream in, byte[] b) throws IOException {
+        return readFully(in, b, 0, b.length);
+    }
+
+    /** Skip exactly n bytes, even on streams whose skip() is lazy. */
+    private static void skipFully(InputStream in, long n) throws IOException {
+        long left = n;
+        while (left > 0) {
+            long s = in.skip(left);
+            if (s > 0) { left -= s; continue; }
+            int b = in.read();
+            if (b < 0) throw new IOException("truncated while skipping");
+            left--;
+        }
     }
 
     private static int syncsafe(byte[] d, int off) {
@@ -158,44 +192,67 @@ public final class ReplayGain {
                 | ((d[off + 2] & 0xFF) << 16) | ((d[off + 3] & 0xFF) << 24);
     }
 
-    private static void parseId3(byte[] d, Rg rg) {
+    private static void parseId3(InputStream in, byte[] head, Rg rg) {
         try {
-            int ver = d[3] & 0xFF;
-            if (ver == 2) { parseId3v22(d, rg); return; }
+            int ver = head[3] & 0xFF;
+            if (ver == 2) { parseId3v22(in, head, rg); return; }
             if (ver < 3 || ver > 4) return;
-            int tagSize = ver == 4 ? syncsafe(d, 6) : be32(d, 6);
-            int end = Math.min(d.length, 10 + tagSize);
-            int pos = 10;
-            if (ver >= 3 && (d[5] & 0x40) != 0) {
-                if (d.length < 14) return;
-                int extLen = ver == 4 ? syncsafe(d, 10) : 4 + be32(d, 10);
-                if (extLen <= 0 || 10 + extLen > end) return;
+            // ID3 header size is always syncsafe (v2.3 too; only frame sizes differ)
+            long tagSize = syncsafe(head, 6);
+            long end = 10 + Math.min(tagSize, (long) ID3_WALK_CAP);
+            long pos = 10;
+            if ((head[5] & 0x40) != 0) {
+                byte[] eb = new byte[4];
+                if (readFully(in, eb) < 4) return;
+                int extLen = ver == 4 ? syncsafe(eb, 0) : 4 + be32(eb, 0);
+                if (extLen <= 0 || pos + extLen > end) return;
+                skipFully(in, extLen - 4);
                 pos += extLen;
             }
+            byte[] h = new byte[10];
             while (pos + 10 <= end) {
-                String id = new String(d, pos, 4, StandardCharsets.ISO_8859_1);
-                if (id.charAt(0) == 0) break;
-                int fsize = ver == 4 ? syncsafe(d, pos + 4) : be32(d, pos + 4);
-                if (fsize <= 0 || pos + 10 + fsize > end) break;
-                if (id.equals("TXXX")) decodeTxxx(d, pos + 10, fsize, rg);
-                pos += 10 + fsize;
+                if (readFully(in, h) < 10) return;
+                pos += 10;
+                String id = new String(h, 0, 4, StandardCharsets.ISO_8859_1);
+                if (id.charAt(0) == 0) return;
+                int fsize = ver == 4 ? syncsafe(h, 4) : be32(h, 4);
+                if (fsize <= 0 || pos + fsize > end) return;
+                if (id.equals("TXXX")) {
+                    byte[] body = new byte[Math.min(fsize, TXXX_BODY_CAP)];
+                    int n = readFully(in, body);
+                    decodeTxxx(body, 0, n, rg);
+                    skipFully(in, fsize - n);
+                } else {
+                    skipFully(in, fsize);
+                }
+                pos += fsize;
             }
         } catch (Exception ignored) {}
     }
 
-    private static void parseId3v22(byte[] d, Rg rg) {
+    private static void parseId3v22(InputStream in, byte[] head, Rg rg) {
         try {
-            int tagSize = syncsafe(d, 6);
-            int end = Math.min(d.length, 10 + tagSize);
-            int pos = 10;
+            long tagSize = syncsafe(head, 6);
+            long end = 10 + Math.min(tagSize, (long) ID3_WALK_CAP);
+            long pos = 10;
+            byte[] h = new byte[6];
             while (pos + 6 <= end) {
-                String id = new String(d, pos, 3, StandardCharsets.ISO_8859_1);
-                if (id.charAt(0) == 0) break;
-                int fsize = ((d[pos + 3] & 0xFF) << 16) | ((d[pos + 4] & 0xFF) << 8)
-                        | (d[pos + 5] & 0xFF);
-                if (fsize <= 0 || pos + 6 + fsize > end) break;
-                if (id.equals("TXX")) decodeTxxx(d, pos + 6, fsize, rg);
-                pos += 6 + fsize;
+                if (readFully(in, h) < 6) return;
+                pos += 6;
+                String id = new String(h, 0, 3, StandardCharsets.ISO_8859_1);
+                if (id.charAt(0) == 0) return;
+                int fsize = ((h[3] & 0xFF) << 16) | ((h[4] & 0xFF) << 8)
+                        | (h[5] & 0xFF);
+                if (fsize <= 0 || pos + fsize > end) return;
+                if (id.equals("TXX")) {
+                    byte[] body = new byte[Math.min(fsize, TXXX_BODY_CAP)];
+                    int n = readFully(in, body);
+                    decodeTxxx(body, 0, n, rg);
+                    skipFully(in, fsize - n);
+                } else {
+                    skipFully(in, fsize);
+                }
+                pos += fsize;
             }
         } catch (Exception ignored) {}
     }
@@ -281,43 +338,60 @@ public final class ReplayGain {
         } catch (Exception ignored) {}
     }
 
-    private static void parseFlac(byte[] d, Rg rg) {
+    private static void parseFlac(InputStream in, Rg rg) {
         try {
-            int pos = 4;
-            while (pos + 4 <= d.length) {
-                boolean last = (d[pos] & 0x80) != 0;
-                int type = d[pos] & 0x7F;
-                int len = ((d[pos + 1] & 0xFF) << 16) | ((d[pos + 2] & 0xFF) << 8)
-                        | (d[pos + 3] & 0xFF);
-                if (type == 4) {
-                    parseVorbisEntries(d, pos + 4, Math.min(d.length, pos + 4 + len), rg);
+            long walked = 4; // 'fLaC' magic already consumed by parse()
+            byte[] h = new byte[4];
+            while (walked + 4 <= FLAC_WALK_CAP) {
+                if (readFully(in, h) < 4) return;
+                walked += 4;
+                boolean last = (h[0] & 0x80) != 0;
+                int type = h[0] & 0x7F;
+                int len = ((h[1] & 0xFF) << 16) | ((h[2] & 0xFF) << 8)
+                        | (h[3] & 0xFF);
+                if (type == 4) { // VORBIS_COMMENT: the only block we buffer
+                    if (len <= 0 || walked + len > FLAC_WALK_CAP) return;
+                    byte[] blk = new byte[len];
+                    if (readFully(in, blk) < len) return;
+                    parseVorbisEntries(blk, 0, blk.length, rg);
                     return;
                 }
-                pos += 4 + len;
-                if (last) break;
+                if (walked + len > FLAC_WALK_CAP) return;
+                skipFully(in, len);
+                walked += len;
+                if (last) return;
             }
         } catch (Exception ignored) {}
     }
 
-    private static void parseOgg(byte[] d, Rg rg) {
+    private static void parseOgg(InputStream in, byte[] head, Rg rg) {
         try {
-            int limit = Math.min(d.length, 4 * 1024 * 1024);
-            int pos = 0;
+            long consumed = 0; // head[0..3] are the first page's magic
+            boolean first = true;
             ByteArrayOutputStream pkt = null;
-            while (pos + 27 <= limit) {
-                if (!(d[pos] == 'O' && d[pos + 1] == 'g'
-                        && d[pos + 2] == 'g' && d[pos + 3] == 'S')) {
-                    pos++;
-                    continue;
+            byte[] page = new byte[27];
+            byte[] segTable = new byte[255];
+            byte[] seg = new byte[255];
+            while (consumed + 27 <= OGG_SCAN_CAP) {
+                if (first) {
+                    System.arraycopy(head, 0, page, 0, 4);
+                    if (readFully(in, page, 4, 23) < 23) return;
+                    first = false;
+                } else {
+                    if (readFully(in, page) < 27) return;
                 }
-                int segCount = d[pos + 26] & 0xFF;
-                if (pos + 27 + segCount > limit) break;
-                int p = pos + 27 + segCount;
-                for (int i = 0; i < segCount && p <= limit; i++) {
-                    int segLen = d[pos + 27 + i] & 0xFF;
+                consumed += 27;
+                if (!(page[0] == 'O' && page[1] == 'g'
+                        && page[2] == 'g' && page[3] == 'S')) return;
+                int segCount = page[26] & 0xFF;
+                if (readFully(in, segTable, 0, segCount) < segCount) return;
+                consumed += segCount;
+                for (int i = 0; i < segCount && consumed <= OGG_SCAN_CAP; i++) {
+                    int segLen = segTable[i] & 0xFF;
+                    if (readFully(in, seg, 0, segLen) < segLen) return;
+                    consumed += segLen;
                     if (pkt == null) pkt = new ByteArrayOutputStream();
-                    pkt.write(d, p, Math.min(segLen, limit - p));
-                    p += segLen;
+                    pkt.write(seg, 0, segLen);
                     if (segLen < 255) {
                         byte[] b = pkt.toByteArray();
                         pkt = null;
@@ -328,7 +402,6 @@ public final class ReplayGain {
                         }
                     }
                 }
-                pos = p;
             }
         } catch (Exception ignored) {}
     }

@@ -39,7 +39,8 @@ public class Normalizer {
         SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String key = "g_" + song.id;
         if (p.contains(key)) {
-            if (cb != null) cb.onGain(p.getFloat(key, 0f));
+            final float gain = p.getFloat(key, 0f);
+            if (cb != null) MAIN.post(() -> cb.onGain(gain));
             return;
         }
         Context app = ctx.getApplicationContext();

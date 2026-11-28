@@ -328,7 +328,6 @@ public class Player {
     // crossfade state
     private boolean fading = false;
     private int fadeNextIndex = -1;
-    private long fadeStartAt = 0;
     private double fadeProgress = 0d;
     private long fadeDurationMs = 1L;
     private boolean fadeClockRunning = false;
@@ -1936,7 +1935,6 @@ public class Player {
         fadeClockRunning = false;
         fadeAwaitReady = true;
         lastFadeTickAt = SystemClock.elapsedRealtime();
-        fadeStartAt = lastFadeTickAt;
 
         try {
             ExoPlayer incoming = makePlayer(1);
@@ -2097,15 +2095,6 @@ public class Player {
         }
 
         applyVolumeNow();
-    }
-
-    private void releaseNext() {
-        if (mpNext != null) {
-            try { mpNext.release(); } catch (Exception ignored) {}
-            mpNext = null;
-            balNext = null;
-            msNext = null;
-        }
     }
 
     // ----- audio effects -----
@@ -2302,11 +2291,6 @@ public class Player {
             }
         }
         return Math.max(0, Math.min(2400, gain));
-    }
-
-    /** Volume attenuation (<=1) for evening-out: ReplayGain when enabled, else the RMS normalizer. */
-    private float normAttenuation(Song s) {
-        return combinedAttenuation(s);
     }
 
     private float combinedAttenuation(Song s) {

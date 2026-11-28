@@ -1,6 +1,5 @@
 package com.arman.spotplayer;
 
-import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -49,7 +48,7 @@ public final class CoverFetcher {
 
     private CoverFetcher() {}
 
-    public static void search(Context ctx, String artist, String title,
+    public static void search(String artist, String title,
                               SearchCallback cb) {
         EXECUTOR.execute(() -> {
             List<Candidate> out = new ArrayList<>();

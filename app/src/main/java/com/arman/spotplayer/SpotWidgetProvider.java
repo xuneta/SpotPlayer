@@ -57,7 +57,12 @@ final class SpotWidget {
 
     private static PendingIntent action(Context ctx, String action, int req) {
         Intent i = new Intent(ctx, PlaybackService.class).setAction(action);
-        return PendingIntent.getForegroundService(ctx, req, i,
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            return PendingIntent.getForegroundService(ctx, req, i,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        }
+        // Android 7.1 and below have no getForegroundService()
+        return PendingIntent.getService(ctx, req, i,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 

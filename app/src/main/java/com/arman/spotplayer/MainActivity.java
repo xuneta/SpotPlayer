@@ -1784,6 +1784,7 @@ public class MainActivity extends Activity implements Player.Listener {
                         a2.remove(idx);
                         savePlaylists(a2);
                         renderPlaylistRows();
+                        if (panelPlaylistIndex > idx) panelPlaylistIndex--;
                         if (panelView.getVisibility() == View.VISIBLE
                                 && panelMode == 1 && panelPlaylistIndex == idx) {
                             closePanel();
@@ -4388,7 +4389,6 @@ public class MainActivity extends Activity implements Player.Listener {
 
     // --- 1. waveform seekbar (SoundCloud model) ---
 
-    private long waveSongId = -1;
     private float waveSeekFrac = 0f;
 
     private void initWaveform() {
@@ -4415,7 +4415,6 @@ public class MainActivity extends Activity implements Player.Listener {
     }
 
     private void requestWaveform(Song s) {
-        waveSongId = s.id;
         if (npWave == null) return;
         npWave.setPeaks(null);
         npWave.setVisibility(View.GONE);
@@ -4435,7 +4434,7 @@ public class MainActivity extends Activity implements Player.Listener {
 
     private void findCoverOnline(Song song) {
         toast("Searching for covers…");
-        CoverFetcher.search(this, song.artist, song.title, covers -> {
+        CoverFetcher.search(song.artist, song.title, covers -> {
             if (covers == null || covers.isEmpty()) {
                 toast("No covers found");
                 return;
@@ -4651,10 +4650,6 @@ public class MainActivity extends Activity implements Player.Listener {
                     dupView.setTranslationY(0f);
                 })
                 .start();
-    }
-
-    private LinearLayout dupRow(final Song s) {
-        return dupRow(s, dupDetails(s));
     }
 
     private LinearLayout dupRow(final Song s, String detailsText) {
@@ -5321,6 +5316,11 @@ public class MainActivity extends Activity implements Player.Listener {
         android.widget.Toast.makeText(this, "Deleted",
                 android.widget.Toast.LENGTH_SHORT).show();
         initLibrary();
+        if (dupView != null && dupView.getVisibility() == View.VISIBLE) {
+            // initLibrary reloads allSongs asynchronously, so re-running the
+            // duplicates listing here would show stale rows — close it instead.
+            closeDuplicates();
+        }
     }
 
     @Override
@@ -5386,7 +5386,9 @@ public class MainActivity extends Activity implements Player.Listener {
 
     @Override
     public void onBackPressed() {
-        if (carView != null && carView.getVisibility() == View.VISIBLE) {
+        if (dupView != null && dupView.getVisibility() == View.VISIBLE) {
+            closeDuplicates();
+        } else if (carView != null && carView.getVisibility() == View.VISIBLE) {
             closeCar();
         } else if (lyricsView != null && lyricsView.getVisibility() == View.VISIBLE) {
             closeLyrics();
@@ -5405,7 +5407,7 @@ public class MainActivity extends Activity implements Player.Listener {
     protected void onDestroy() {
         super.onDestroy();
         ticker.removeCallbacks(tick);
-        ticker.removeCallbacks(previewStop);
+        stopPreview(false); // release previewExo even if a preview is still running
         Player.get().setOnEqRouteChanged(null);
         Player.get().setListener(null);
         SongAdapter.ratingSource = null;
