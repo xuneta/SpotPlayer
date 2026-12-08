@@ -43,8 +43,11 @@ import java.util.concurrent.Executors;
  * enables (counter shows e.g. "2/3 artists"); Skip saves an empty pick set
  * and Shuffle falls back to DEFAULT_ARTISTS. Picks live in
  * SharedPreferences "online" (same file as OnlineApi). Artist images come
- * from the free keyless iTunes Search API with a plain initial-letter tile
- * as fallback; images are cached in memory only. No Spotify creds needed.
+ * from the free keyless Deezer API (picture_big) with the own yt-dlp
+ * resolver's YouTube thumbnail as fallback and a plain initial-letter tile
+ * as last resort; images are cached in memory only. No Spotify creds needed.
+ * (v5.7.1/5.7.2 used iTunes Search for artwork — its musicArtist results
+ * carry NO artworkUrl100 field, so every artist showed a letter tile.)
  */
 public final class OnlineTaste {
 
@@ -89,8 +92,28 @@ public final class OnlineTaste {
     static {
         CATALOG.put("Pop", new String[]{"Taylor Swift", "Ed Sheeran", "Ariana Grande",
                 "Dua Lipa", "The Weeknd", "Billie Eilish", "Bruno Mars", "Adele"});
-        CATALOG.put("Hip-Hop", new String[]{"Drake", "Kendrick Lamar", "Eminem",
-                "Travis Scott", "J. Cole", "21 Savage", "Nicki Minaj", "Post Malone"});
+        CATALOG.put("Hip-Hop", new String[]{
+                "Drake", "Kendrick Lamar", "Eminem", "Travis Scott", "J. Cole",
+                "21 Savage", "Nicki Minaj", "Post Malone", "Kanye West", "Lil Wayne",
+                "Nas", "2Pac", "The Notorious B.I.G.", "Snoop Dogg", "Ice Cube",
+                "Dr. Dre", "50 Cent", "DMX", "LL Cool J", "Run-DMC",
+                "Public Enemy", "Beastie Boys", "Outkast", "Wu-Tang Clan", "Rakim",
+                "KRS-One", "Big Daddy Kane", "Slick Rick", "Eazy-E", "N.W.A",
+                "Cypress Hill", "Bone Thugs-n-Harmony", "Lauryn Hill", "Missy Elliott", "T.I.",
+                "Ludacris", "Nelly", "Rick Ross", "Meek Mill", "Big Sean",
+                "Wiz Khalifa", "Kid Cudi", "2 Chainz", "Migos", "Lil Baby",
+                "Gunna", "Young Thug", "Future", "Lil Uzi Vert", "Playboi Carti",
+                "A$AP Rocky", "Mac Miller", "Logic", "Juice WRLD", "XXXTentacion",
+                "Lil Peep", "Pop Smoke", "Polo G", "Roddy Ricch", "DaBaby",
+                "Jack Harlow", "Lil Nas X", "Doja Cat", "Cardi B", "Megan Thee Stallion",
+                "Ice Spice", "GloRilla", "Lil Durk", "Yeat", "Central Cee",
+                "Stormzy", "Skepta", "J Hus", "Headie One", "Little Simz",
+                "Dizzee Rascal", "AJ Tracey", "Hichkas", "Yas", "Reza Pishro",
+                "Bahram", "Amir Tataloo", "Tohi", "Sepehr Khalse", "Saman Wilson",
+                "Mehrad Hidden", "Sohrab MJ", "Alireza JJ", "Ali Sorena", "Shahin Najafi",
+                "Fadaei", "Gdaal", "Sadegh", "Hamed Fard", "Zedbazi",
+                "Jay-Z", "Tyler the Creator", "NBA YoungBoy", "Ice-T", "Dave"
+                });
         CATALOG.put("Rock", new String[]{"Coldplay", "Imagine Dragons", "Linkin Park",
                 "Queen", "Arctic Monkeys", "Red Hot Chili Peppers", "Nirvana", "The Beatles"});
         CATALOG.put("R&B", new String[]{"SZA", "Frank Ocean", "Beyoncé",
@@ -113,7 +136,12 @@ public final class OnlineTaste {
                 "Mozart", "Chopin", "Bach", "Yiruma", "Max Richter"});
         CATALOG.put("Persian", new String[]{"Ebi", "Googoosh", "Dariush", "Shadmehr Aghili",
                 "Mohsen Yeganeh", "Homayoun Shajarian", "Siavash Ghomayshi", "Hayedeh",
-                "Andy", "Arash"});
+                "Andy", "Arash",
+                "Hichkas", "Yas", "Reza Pishro", "Bahram", "Amir Tataloo", "Tohi",
+                "Sepehr Khalse", "Pootak", "Saman Wilson", "Mehrad Hidden",
+                "Sohrab MJ", "Alireza JJ", "Erfan Paydar", "Ali Sorena",
+                "Shahin Najafi", "Fadaei", "Gdaal", "Sadegh", "Hamed Fard",
+                "Zedbazi"});
         CATALOG.put("Country", new String[]{"Morgan Wallen", "Luke Combs", "Chris Stapleton",
                 "Dolly Parton", "Johnny Cash", "Taylor Swift", "Kacey Musgraves", "Shania Twain"});
     }
@@ -141,7 +169,7 @@ public final class OnlineTaste {
     private static final String K_ARTISTS = "taste_artists";
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final ExecutorService IMG_EXEC = Executors.newFixedThreadPool(2);
+    private static final ExecutorService IMG_EXEC = Executors.newFixedThreadPool(4);
     private static final Map<String, Bitmap> IMAGE_CACHE = new HashMap<>();
 
     private OnlineTaste() {}
@@ -224,7 +252,7 @@ public final class OnlineTaste {
             }
         }
         List<String> res = new ArrayList<>(out);
-        if (res.size() > 48) res = res.subList(0, 48);
+        if (res.size() > 200) res = res.subList(0, 200);
         return res;
     }
 
@@ -258,13 +286,21 @@ public final class OnlineTaste {
         return out;
     }
 
-    // ----- artist images (iTunes Search API, keyless) -----
+    // ----- artist images (v5.7.3) -----
+    //
+    // Order: (1) bundled drawable (ArtistPhotos, ~100 rappers, generated
+    // from the own resolver /artists endpoint); (2) Deezer search for the
+    // artist, photo bytes loaded through the own resolver /photo proxy
+    // (so images work even if Deezer/Apple CDNs are blocked from the phone);
+    // (3) letter tile. v5.7.1/5.7.2 used iTunes directly — its musicArtist
+    // results carry NO artworkUrl100 field, so every artist showed a letter.
 
     public interface ImageCallback {
         void onImage(Bitmap bmp); // main thread, null on failure
     }
 
-    public static void fetchArtistImage(String artist, ImageCallback cb) {
+    /** Photo for an artist: bundled drawable first, else network via /photo. */
+    public static void fetchArtistImage(Context ctx, String artist, ImageCallback cb) {
         synchronized (IMAGE_CACHE) {
             Bitmap cached = IMAGE_CACHE.get(artist);
             if (cached != null) {
@@ -272,31 +308,38 @@ public final class OnlineTaste {
                 return;
             }
         }
+        final Context appCtx = ctx == null ? null : ctx.getApplicationContext();
         IMG_EXEC.execute(() -> {
             Bitmap bmp = null;
-            try {
-                String url = "https://itunes.apple.com/search?term="
-                        + URLEncoder.encode(artist, "UTF-8")
-                        + "&entity=musicArtist&limit=1";
-                byte[] data = httpBytes(url);
-                if (data != null) {
-                    JSONObject root = new JSONObject(new String(data, StandardCharsets.UTF_8));
-                    JSONArray res = root.optJSONArray("results");
-                    if (res != null && res.length() > 0) {
-                        String art = res.optJSONObject(0).optString("artworkUrl100", "");
-                        if (!art.isEmpty()) {
-                            art = art.replace("100x100bb", "600x600bb");
-                            byte[] img = httpBytes(art);
-                            if (img != null && img.length > 0) {
-                                bmp = BitmapFactory.decodeByteArray(img, 0, img.length);
-                            }
+            // 1) Bundled drawable.
+            if (appCtx != null) {
+                int res = ArtistPhotos.resFor(artist);
+                if (res != 0) {
+                    try { bmp = BitmapFactory.decodeResource(appCtx.getResources(), res); }
+                    catch (Exception ignored) {}
+                }
+            }
+            // 2) Deezer search -> picture URL -> bytes via /photo proxy.
+            if (bmp == null) {
+                try {
+                    String url = "https://api.deezer.com/search/artist?q="
+                            + URLEncoder.encode(artist, "UTF-8") + "&limit=1";
+                    byte[] data = httpBytes(url);
+                    if (data != null) {
+                        JSONObject root = new JSONObject(new String(data, StandardCharsets.UTF_8));
+                        JSONArray arr = root.optJSONArray("data");
+                        if (arr != null && arr.length() > 0) {
+                            JSONObject a = arr.optJSONObject(0);
+                            String art = a.optString("picture_big", "");
+                            if (art.isEmpty()) art = a.optString("picture_medium", "");
+                            if (!art.isEmpty()) bmp = fetchViaPhotoProxy(appCtx, art);
                         }
                     }
-                }
-            } catch (Exception ignored) {}
+                } catch (Exception ignored) {}
+            }
             if (bmp != null) {
                 synchronized (IMAGE_CACHE) {
-                    if (IMAGE_CACHE.size() > 64) IMAGE_CACHE.clear();
+                    if (IMAGE_CACHE.size() > 96) IMAGE_CACHE.clear();
                     IMAGE_CACHE.put(artist, bmp);
                 }
             }
@@ -305,12 +348,111 @@ public final class OnlineTaste {
         });
     }
 
+    /** Photo for a known CDN URL, loaded through the own resolver /photo proxy. */
+    public static void fetchArtistImageByUrl(Context ctx, String cdnUrl, ImageCallback cb) {
+        if (cdnUrl == null || cdnUrl.isEmpty()) {
+            MAIN.post(() -> { try { cb.onImage(null); } catch (Throwable ignored) {} });
+            return;
+        }
+        final String key = "url:" + cdnUrl;
+        synchronized (IMAGE_CACHE) {
+            Bitmap cached = IMAGE_CACHE.get(key);
+            if (cached != null) {
+                MAIN.post(() -> { try { cb.onImage(cached); } catch (Throwable ignored) {} });
+                return;
+            }
+        }
+        final Context appCtx = ctx == null ? null : ctx.getApplicationContext();
+        IMG_EXEC.execute(() -> {
+            Bitmap bmp = fetchViaPhotoProxy(appCtx, cdnUrl);
+            if (bmp != null) {
+                synchronized (IMAGE_CACHE) {
+                    if (IMAGE_CACHE.size() > 96) IMAGE_CACHE.clear();
+                    IMAGE_CACHE.put(key, bmp);
+                }
+            }
+            final Bitmap out = bmp;
+            MAIN.post(() -> { try { cb.onImage(out); } catch (Throwable ignored) {} });
+        });
+    }
+
+    /** GET {resolver}/photo?url=<encoded CDN URL> -> image bytes. */
+    private static Bitmap fetchViaPhotoProxy(Context appCtx, String cdnUrl) {
+        try {
+            String base = resolverBase(appCtx);
+            String url = base + "/photo?url=" + URLEncoder.encode(cdnUrl, "UTF-8");
+            byte[] img = httpBytes(url, 8000, 30000);
+            if (img != null && img.length > 0) {
+                return BitmapFactory.decodeByteArray(img, 0, img.length);
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    // ----- live artist search (resolver /artists) -----
+
+    public static final class ArtistHit {
+        public final String name;
+        public final String photo;
+        public ArtistHit(String name, String photo) {
+            this.name = name;
+            this.photo = photo;
+        }
+    }
+
+    public interface ArtistSearchCallback {
+        void onResult(List<ArtistHit> hits); // main thread, never null
+    }
+
+    /** Live search: GET {resolver}/artists?q=... -> [{name, photo}]. */
+    public static void searchArtists(Context ctx, String query, ArtistSearchCallback cb) {
+        final Context appCtx = ctx == null ? null : ctx.getApplicationContext();
+        IMG_EXEC.execute(() -> {
+            List<ArtistHit> out = new ArrayList<>();
+            try {
+                String base = resolverBase(appCtx);
+                String url = base + "/artists?q=" + URLEncoder.encode(query, "UTF-8");
+                byte[] data = httpBytes(url, 8000, 30000);
+                if (data != null) {
+                    JSONObject root = new JSONObject(new String(data, StandardCharsets.UTF_8));
+                    JSONArray arr = root.optJSONArray("results");
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject o = arr.optJSONObject(i);
+                            if (o == null) continue;
+                            String n = o.optString("name", "");
+                            if (!n.isEmpty()) {
+                                out.add(new ArtistHit(n, o.optString("photo", "")));
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+            final List<ArtistHit> res = out;
+            MAIN.post(() -> { try { cb.onResult(res); } catch (Throwable ignored) {} });
+        });
+    }
+
+    /** Resolver base URL from the same "online" prefs OnlineApi uses. */
+    private static String resolverBase(Context appCtx) {
+        try {
+            String base = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getString("resolver_base", OnlineApi.DEFAULT_BASE);
+            if (base != null && !base.trim().isEmpty()) return base.trim();
+        } catch (Exception ignored) {}
+        return OnlineApi.DEFAULT_BASE;
+    }
+
     private static byte[] httpBytes(String url) throws Exception {
+        return httpBytes(url, 8000, 15000);
+    }
+
+    private static byte[] httpBytes(String url, int connectMs, int readMs) throws Exception {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
-            c.setConnectTimeout(8000);
-            c.setReadTimeout(15000);
+            c.setConnectTimeout(connectMs);
+            c.setReadTimeout(readMs);
             c.setRequestProperty("User-Agent", "SpotPlayer/5.7 (taste onboarding)");
             if (c.getResponseCode() != 200) return null;
             ByteArrayOutputStream out = new ByteArrayOutputStream();

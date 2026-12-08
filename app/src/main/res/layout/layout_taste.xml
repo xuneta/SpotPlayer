@@ -58,6 +58,33 @@
         android:textColor="@color/spotify_gray"
         android:textSize="15sp" />
 
+    <!-- Artist search (step 2 only, v5.7.3): live resolver search, adds to grid. -->
+    <EditText
+        android:id="@+id/tasteSearch"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginTop="16dp"
+        android:background="@drawable/bg_search_dark"
+        android:hint="Search for any artist…"
+        android:imeOptions="actionSearch"
+        android:inputType="text"
+        android:maxLines="1"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:textColor="@color/spotify_white"
+        android:textColorHint="@color/spotify_gray"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/tasteSearchStatus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:textColor="@color/spotify_gray"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
     <ScrollView
         android:id="@+id/tasteScroll"
         android:layout_width="match_parent"

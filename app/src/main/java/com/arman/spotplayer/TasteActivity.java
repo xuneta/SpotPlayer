@@ -4,9 +4,14 @@ import android.app.Activity;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -34,9 +39,16 @@ public final class TasteActivity extends Activity {
     private ScrollView scroll;
     private LinearLayout content;
     private TextView title, subtitle, stepLabel, cta, skip, back;
+    private EditText searchBox;
+    private TextView searchStatus;
     private final LinkedHashSet<String> selGenres = new LinkedHashSet<>();
     private final LinkedHashSet<String> selArtists = new LinkedHashSet<>();
     private final List<String> gridArtists = new ArrayList<>();
+    /** Artists found via live search: name -> CDN photo URL. */
+    private final Map<String, String> searchedPhotos = new java.util.LinkedHashMap<>();
+    private final Handler searchHandler = new Handler(Looper.getMainLooper());
+    private Runnable searchPending;
+    private int searchSeq;
     private final Map<String, View> genreCards = new HashMap<>();
     private int step = 1;
 
@@ -54,6 +66,22 @@ public final class TasteActivity extends Activity {
         cta = findViewById(R.id.tasteCta);
         skip = findViewById(R.id.tasteSkip);
         back = findViewById(R.id.tasteBack);
+        searchBox = findViewById(R.id.tasteSearch);
+        searchStatus = findViewById(R.id.tasteSearchStatus);
+        searchBox.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
+            @Override public void onTextChanged(CharSequence s, int st, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                if (searchPending != null) searchHandler.removeCallbacks(searchPending);
+                final String q = s.toString().trim();
+                if (q.length() < 2) {
+                    searchStatus.setVisibility(View.GONE);
+                    return;
+                }
+                searchPending = () -> runArtistSearch(q);
+                searchHandler.postDelayed(searchPending, 500);
+            }
+        });
         cta.setOnClickListener(v -> onCta());
         skip.setOnClickListener(v -> {
             OnlineTaste.saveSkipped(this);
@@ -95,6 +123,8 @@ public final class TasteActivity extends Activity {
         step = 1;
         stepLabel.setText("Step 1 of 2");
         back.setVisibility(View.GONE);
+        searchBox.setVisibility(View.GONE);
+        searchStatus.setVisibility(View.GONE);
         title.setText("What do you like?");
         subtitle.setText("Pick some genres to start with (optional).");
         cta.setText("Next");
@@ -204,6 +234,8 @@ public final class TasteActivity extends Activity {
         step = 2;
         stepLabel.setText("Step 2 of 2");
         back.setVisibility(View.VISIBLE);
+        searchBox.setVisibility(View.VISIBLE);
+        searchStatus.setVisibility(View.GONE);
         title.setText("Pick at least " + OnlineTaste.MIN_ARTISTS + " artists");
         cta.setText("Continue");
         content.removeAllViews();
@@ -212,8 +244,34 @@ public final class TasteActivity extends Activity {
         for (String a : selArtists) {
             if (!gridArtists.contains(a)) gridArtists.add(0, a);
         }
+        for (String a : searchedPhotos.keySet()) {
+            if (!gridArtists.contains(a)) gridArtists.add(a);
+        }
         rebuildArtistGrid();
         refreshCounter();
+    }
+
+    /** Live artist search (debounced): results are ADDED to the grid. */
+    private void runArtistSearch(String q) {
+        final int seq = ++searchSeq;
+        searchStatus.setText("Searching…");
+        searchStatus.setVisibility(View.VISIBLE);
+        OnlineTaste.searchArtists(this, q, hits -> {
+            if (seq != searchSeq) return; // stale response
+            int added = 0;
+            for (OnlineTaste.ArtistHit h : hits) {
+                if (h.photo == null || h.photo.isEmpty()) continue; // skip photo-less
+                if (!gridArtists.contains(h.name)) {
+                    gridArtists.add(h.name);
+                    searchedPhotos.put(h.name, h.photo);
+                    added++;
+                }
+            }
+            if (added > 0) rebuildArtistGrid();
+            searchStatus.setText(added > 0
+                    ? "Added " + added + " artist" + (added == 1 ? "" : "s")
+                    : "No new artists found");
+        });
     }
 
     private void rebuildArtistGrid() {
@@ -342,7 +400,22 @@ public final class TasteActivity extends Activity {
         letter.setVisibility(View.VISIBLE);
         art.setImageBitmap(null);
         art.setTag(artist);
-        OnlineTaste.fetchArtistImage(artist, bmp -> {
+        bindCellPhoto(art, letter, artist);
+    }
+
+    /** Photo order: searched-artist CDN URL via /photo proxy, else bundled/network. */
+    private void bindCellPhoto(ImageView art, TextView letter, String artist) {
+        String url = searchedPhotos.get(artist);
+        if (url != null && !url.isEmpty()) {
+            OnlineTaste.fetchArtistImageByUrl(TasteActivity.this, url, bmp -> {
+                if (bmp == null) return;
+                if (!artist.equals(art.getTag())) return; // recycled cell
+                art.setImageBitmap(OnlineTaste.circleCrop(bmp));
+                letter.setVisibility(View.GONE);
+            });
+            return;
+        }
+        OnlineTaste.fetchArtistImage(TasteActivity.this, artist, bmp -> {
             if (bmp == null) return;
             if (!artist.equals(art.getTag())) return; // recycled cell
             art.setImageBitmap(OnlineTaste.circleCrop(bmp));
