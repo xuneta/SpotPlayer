@@ -47,7 +47,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:background="@drawable/bg_search_pill"
+            android:background="@drawable/bg_search_dark"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingStart="12dp"
@@ -58,7 +58,7 @@
                 android:layout_height="20dp"
                 android:contentDescription="@string/auto_search"
                 android:src="@drawable/ic_search"
-                android:tint="@color/spotify_black" />
+                android:tint="@color/spotify_white" />
 
             <EditText
                 android:id="@+id/onlineInput"
@@ -73,7 +73,7 @@
                 android:maxLines="1"
                 android:paddingTop="11dp"
                 android:paddingBottom="11dp"
-                android:textColor="@color/spotify_black"
+                android:textColor="@color/spotify_white"
                 android:textColorHint="@color/search_hint"
                 android:textSize="15sp" />
         </LinearLayout>
@@ -131,6 +131,15 @@
         android:drawablePadding="6dp"
         android:drawableTint="@color/spotify_green"
         android:textColor="@color/spotify_green"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/onlinePicksRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:textColor="@color/spotify_gray"
         android:textSize="13sp"
         android:visibility="gone" />
 

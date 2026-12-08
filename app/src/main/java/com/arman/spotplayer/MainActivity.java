@@ -489,6 +489,7 @@ public class MainActivity extends Activity implements Player.Listener {
     private OnlineShuffle onlineShuffle;
     private View onlineShuffleBtn;
     private TextView onlineShuffleBtnText, onlineShuffleLabel;
+    private TextView onlinePicksRow; // v5.7.2: "Your picks: … — tap to edit"
     private boolean onboardingShown = false;
 
     private View miniPlayer;
@@ -1366,9 +1367,7 @@ public class MainActivity extends Activity implements Player.Listener {
         if (onboardingShown) return;
         if (OnlineTaste.isOnboarded(this)) return;
         onboardingShown = true;
-        OnlineTaste.showOnboarding(this, () -> {
-            // Picks saved (or skipped) — Shuffle Play is already on the tab.
-        });
+        OnlineTaste.launch(this);
     }
 
     private void styleNav(ImageView icon, TextView label, boolean selected) {
@@ -1442,6 +1441,35 @@ public class MainActivity extends Activity implements Player.Listener {
             else onlineShuffle.start();
         });
         updateOnlineShuffleUi();
+        // v5.7.2: "Your picks" row under Shuffle Play (tap to re-open onboarding).
+        onlinePicksRow = findViewById(R.id.onlinePicksRow);
+        onlinePicksRow.setOnClickListener(v -> OnlineTaste.launch(this));
+        updateOnlinePicksRow();
+    }
+
+    /** "Your picks: … — tap to edit" row under Shuffle Play (v5.7.2). */
+    private void updateOnlinePicksRow() {
+        if (onlinePicksRow == null) return;
+        if (!OnlineTaste.isOnboarded(this)) {
+            onlinePicksRow.setVisibility(View.GONE);
+            return;
+        }
+        java.util.List<String> picks = OnlineTaste.getPickedArtists(this);
+        onlinePicksRow.setVisibility(View.VISIBLE);
+        if (picks.isEmpty()) {
+            onlinePicksRow.setText(
+                    "No picks yet — Shuffle plays popular artists. Tap to pick yours.");
+        } else {
+            StringBuilder sb = new StringBuilder("Your picks: ");
+            int n = Math.min(picks.size(), 4);
+            for (int i = 0; i < n; i++) {
+                if (i > 0) sb.append(", ");
+                sb.append(picks.get(i));
+            }
+            if (picks.size() > 4) sb.append(", +").append(picks.size() - 4).append(" more");
+            sb.append(" — tap to edit");
+            onlinePicksRow.setText(sb.toString());
+        }
     }
 
     /** Shuffle button text + "playing from your picks" label. */
@@ -1567,8 +1595,8 @@ public class MainActivity extends Activity implements Player.Listener {
                 .setTitle("Online settings")
                 .setView(form)
                 .setNeutralButton("Edit your picks", (d, w) -> {
-                    // v5.7.1: re-open Taste Onboarding with current picks.
-                    OnlineTaste.showOnboarding(MainActivity.this, () -> {});
+                    // v5.7.2: re-open Taste Onboarding (full-screen) with current picks.
+                    OnlineTaste.launch(MainActivity.this);
                 })
                 .setPositiveButton("Save", (d, w) -> {
                     OnlineApi.saveSettings(this,
@@ -5598,6 +5626,10 @@ public class MainActivity extends Activity implements Player.Listener {
                 new java.io.File(path).delete();
                 toast("Write cancelled");
             }
+        }
+        if (requestCode == OnlineTaste.REQ_TASTE) {
+            // Taste Onboarding finished (saved, skipped, or edited) — refresh picks row.
+            updateOnlinePicksRow();
         }
     }
 
