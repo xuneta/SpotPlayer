@@ -3,6 +3,7 @@ package com.arman.spotplayer;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
@@ -19,6 +20,7 @@ import android.widget.Toast;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -889,6 +891,44 @@ public class Player {
         startCurrent(ctx);
     }
 
+    /**
+     * Play a remote stream URL as a one-track queue (Online tab, v5.7.0).
+     * The song is synthetic: negative id (never collides with library ids,
+     * so session restore just skips it), duration from the search result,
+     * artwork URL for the media notification. Local-file playback is
+     * untouched — this only builds a Song whose uri is the stream URL.
+     */
+    public void playStream(Context ctx, String title, String artist, String album,
+                           long durationMs, String streamUrl, String thumbUrl) {
+        if (ctx == null || streamUrl == null || streamUrl.isEmpty()) return;
+        long id = -1L - Math.abs((long) streamUrl.hashCode());
+        Song s = new Song(id, title, artist, album, 0, durationMs, 0,
+                Uri.parse(streamUrl), "");
+        s.artworkUrl = thumbUrl;
+        List<Song> q = new ArrayList<>();
+        q.add(s);
+        play(ctx, q, 0);
+    }
+
+    /** MediaItem with title/artist/artwork metadata for the media session. */
+    private MediaItem mediaItemFor(Song song) {
+        MediaMetadata.Builder mb = new MediaMetadata.Builder()
+                .setTitle(song.title)
+                .setArtist(song.artist);
+        if (song.album != null && !song.album.isEmpty()) {
+            mb.setAlbumTitle(song.album);
+        }
+        if (song.artworkUrl != null && !song.artworkUrl.isEmpty()) {
+            try {
+                mb.setArtworkUri(Uri.parse(song.artworkUrl));
+            } catch (Exception ignored) {}
+        }
+        return new MediaItem.Builder()
+                .setUri(song.uri)
+                .setMediaMetadata(mb.build())
+                .build();
+    }
+
     public void playAt(Context ctx, int i) {
         if (i < 0 || i >= queue.size()) return;
         cancelFade();
@@ -982,7 +1022,7 @@ public class Player {
                         if (mp == player) onEngineError(playbackContext);
                     }));
 
-            player.setMediaItem(MediaItem.fromUri(song.uri));
+            player.setMediaItem(mediaItemFor(song));
             applySpeed(player);
             setPlayerVolume(player, effVol());
             player.setPlayWhenReady(focusGranted);
@@ -1131,7 +1171,7 @@ public class Player {
                         if (fg == mpGapless) cancelGapless();
                         else if (fg == mp) onEngineError(fctx); // promoted player keeps error handling
                     }));
-            g.setMediaItem(MediaItem.fromUri(ns.uri));
+            g.setMediaItem(mediaItemFor(ns));
             applySpeed(g);
             setPlayerVolume(g, volFactorGap * (ducked ? 0.25f : 1f));
             g.prepare(); // stays paused (playWhenReady false): promoted on completion
@@ -1655,7 +1695,7 @@ public class Player {
                         if (mp == player) onEngineError(playbackContext);
                     }));
 
-            player.setMediaItem(MediaItem.fromUri(song.uri));
+            player.setMediaItem(mediaItemFor(song));
             applySpeed(player);
             setPlayerVolume(player, effVol());
             player.setPlayWhenReady(false);
@@ -1964,7 +2004,7 @@ public class Player {
                         }
                     }));
 
-            incoming.setMediaItem(MediaItem.fromUri(nextSong.uri));
+            incoming.setMediaItem(mediaItemFor(nextSong));
             applySpeed(incoming);
             setPlayerVolume(incoming, 0f);
             incoming.setPlayWhenReady(true);
@@ -2386,6 +2426,10 @@ public class Player {
         if (p == null || appCtx == null) return;
         Song s = current();
         if (s == null) return;
+        // v5.7.0: online streams have no local file to measure — skip loudness
+        // analysis entirely (ReplayGain tags/values don't exist for them).
+        if (s.uri != null && ("http".equals(s.uri.getScheme())
+                || "https".equals(s.uri.getScheme()))) return;
         boolean doRg = p.getInt(K_RG_MODE, 0) > 0;
         boolean doNorm = p.getBoolean(K_NORM, false);
         if (!doRg && !doNorm) return;

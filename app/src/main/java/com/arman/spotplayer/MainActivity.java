@@ -33,7 +33,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextWatcher;
+import android.view.inputmethod.EditorInfo;
 import android.animation.ValueAnimator;
 import android.graphics.drawable.Drawable;
 import android.view.LayoutInflater;
@@ -472,6 +474,17 @@ public class MainActivity extends Activity implements Player.Listener {
     private ImageView navHomeIcon, navSearchIcon, navLibraryIcon;
     private TextView navHomeLabel, navSearchLabel, navLibraryLabel;
 
+    // ----- Online tab (v5.7.0) -----
+    private View onlineView;
+    private ImageView navOnlineIcon;
+    private TextView navOnlineLabel;
+    private OnlineAdapter onlineAdapter;
+    private EditText onlineInput;
+    private ProgressBar onlineProgress;
+    private TextView onlineState, onlineSource;
+    private ListView onlineList;
+    private int onlineSearchSeq = 0;
+
     private View miniPlayer;
     private ImageView miniArt, miniPlay;
     private TextView miniTitle, miniArtist;
@@ -602,6 +615,7 @@ public class MainActivity extends Activity implements Player.Listener {
         } catch (Exception ignored) {}
         setContentView(R.layout.activity_main);
         bindViews();
+        initOnline();
         showCrashLogIfAny();
 
         if (hasAudioPermission()) {
@@ -1303,11 +1317,13 @@ public class MainActivity extends Activity implements Player.Listener {
     private View currentTabView;
 
     private void showTab(int tab) {
-        View shown = tab == 0 ? homeView : tab == 1 ? searchView : libraryView;
+        View shown = tab == 0 ? homeView : tab == 1 ? searchView
+                : tab == 2 ? libraryView : onlineView;
         if (currentTabView == null) {
             homeView.setVisibility(tab == 0 ? View.VISIBLE : View.GONE);
             searchView.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
             libraryView.setVisibility(tab == 2 ? View.VISIBLE : View.GONE);
+            onlineView.setVisibility(tab == 3 ? View.VISIBLE : View.GONE);
         } else if (currentTabView != shown) {
             final View old = currentTabView;
             old.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(90)
@@ -1329,15 +1345,162 @@ public class MainActivity extends Activity implements Player.Listener {
         styleNav(navHomeIcon, navHomeLabel, tab == 0);
         styleNav(navSearchIcon, navSearchLabel, tab == 1);
         styleNav(navLibraryIcon, navLibraryLabel, tab == 2);
+        styleNav(navOnlineIcon, navOnlineLabel, tab == 3);
         navHomeIcon.setImageResource(tab == 0 ? R.drawable.ic_home_filled : R.drawable.ic_home_outline);
         navSearchIcon.setImageResource(tab == 1 ? R.drawable.ic_search_filled : R.drawable.ic_search);
         navLibraryIcon.setImageResource(tab == 2 ? R.drawable.ic_library_filled : R.drawable.ic_library);
+        navOnlineIcon.setImageResource(R.drawable.ic_radio);
     }
 
     private void styleNav(ImageView icon, TextView label, boolean selected) {
         int color = getColor(selected ? R.color.spotify_white : R.color.spotify_gray);
         icon.setColorFilter(color);
         label.setTextColor(color);
+    }
+
+    // ----- Online tab (v5.7.0): Spotify metadata + YouTube audio -----
+
+    private void initOnline() {
+        onlineView = findViewById(R.id.onlineView);
+        navOnlineIcon = findViewById(R.id.navOnlineIcon);
+        navOnlineLabel = findViewById(R.id.navOnlineLabel);
+        findViewById(R.id.navOnline).setOnClickListener(v -> showTab(3));
+
+        onlineInput = findViewById(R.id.onlineInput);
+        onlineProgress = findViewById(R.id.onlineProgress);
+        onlineState = findViewById(R.id.onlineState);
+        onlineSource = findViewById(R.id.onlineSource);
+        onlineList = findViewById(R.id.onlineList);
+        onlineAdapter = new OnlineAdapter(this);
+        onlineList.setAdapter(onlineAdapter);
+        onlineList.setOnItemClickListener((parent, view, position, id) ->
+                onOnlineTrackTap(onlineAdapter.getItem(position)));
+        findViewById(R.id.onlineSearchBtn).setOnClickListener(v ->
+                runOnlineSearch(onlineInput.getText().toString()));
+        findViewById(R.id.onlineSettingsBtn).setOnClickListener(v -> showOnlineSettings());
+        onlineInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                runOnlineSearch(onlineInput.getText().toString());
+                return true;
+            }
+            return false;
+        });
+        updateOnlineSourceLabel();
+    }
+
+    private void updateOnlineSourceLabel() {
+        if (onlineSource == null) return;
+        onlineSource.setText(OnlineApi.hasSpotifyCreds(this)
+                ? "Source: Spotify"
+                : "Source: YouTube search");
+    }
+
+    private void runOnlineSearch(String q) {
+        if (q == null) q = "";
+        q = q.trim();
+        if (q.isEmpty()) {
+            toast("Type something to search");
+            return;
+        }
+        final int seq = ++onlineSearchSeq;
+        final String query = q;
+        onlineProgress.setVisibility(View.VISIBLE);
+        onlineState.setVisibility(View.GONE);
+        onlineList.setVisibility(View.GONE);
+        OnlineApi.search(this, query, new OnlineApi.SearchCallback() {
+            @Override public void onResult(List<OnlineTrack> tracks) {
+                if (seq != onlineSearchSeq) return;
+                onlineProgress.setVisibility(View.GONE);
+                onlineList.setVisibility(View.VISIBLE);
+                onlineAdapter.setTracks(tracks);
+                if (tracks == null || tracks.isEmpty()) {
+                    onlineState.setVisibility(View.VISIBLE);
+                    onlineState.setText("No results for \"" + query + "\"");
+                }
+            }
+            @Override public void onError(String message) {
+                if (seq != onlineSearchSeq) return;
+                onlineProgress.setVisibility(View.GONE);
+                onlineList.setVisibility(View.VISIBLE);
+                onlineState.setVisibility(View.VISIBLE);
+                onlineState.setText("Search failed — check connection and try again");
+                toast("Online search failed: " + message);
+            }
+        });
+    }
+
+    private void onOnlineTrackTap(OnlineTrack t) {
+        if (t == null) return;
+        if (t.source == OnlineTrack.SOURCE_RESOLVER) {
+            Player.get().playStream(this, t.title, t.artist, t.album,
+                    t.durationMs, OnlineApi.streamUrl(this, t.id), t.thumbUrl);
+            return;
+        }
+        // Spotify metadata: resolve playable audio through the resolver first.
+        toast("Resolving audio…");
+        OnlineApi.resolveAudio(this, t, new OnlineApi.AudioCallback() {
+            @Override public void onReady(String streamUrl, long durationMs) {
+                Player.get().playStream(MainActivity.this, t.title, t.artist, t.album,
+                        durationMs, streamUrl, t.thumbUrl);
+            }
+            @Override public void onError(String message) {
+                toast("Couldn't find audio: " + message);
+            }
+        });
+    }
+
+    /** Spotify Client ID / Secret + resolver URL. Stored in SharedPreferences. */
+    private void showOnlineSettings() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) dp(20);
+        form.setPadding(pad, pad / 2, pad, pad / 2);
+
+        TextView help = new TextView(this);
+        help.setText("Spotify keys: developer.spotify.com → Create app. "
+                + "Search only, no Premium needed. Leave Spotify blank to "
+                + "search YouTube directly.");
+        help.setTextColor(getColor(R.color.spotify_gray));
+        help.setTextSize(13);
+        help.setPadding(0, 0, 0, (int) dp(12));
+        form.addView(help);
+
+        EditText idInput = new EditText(this);
+        idInput.setHint("Spotify Client ID");
+        idInput.setText(OnlineApi.getSpotifyId(this));
+        idInput.setTextColor(getColor(R.color.spotify_white));
+        idInput.setHintTextColor(getColor(R.color.spotify_gray));
+        form.addView(idInput);
+
+        EditText secretInput = new EditText(this);
+        secretInput.setHint("Spotify Client Secret");
+        secretInput.setText(OnlineApi.getSpotifySecret(this));
+        secretInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        secretInput.setTextColor(getColor(R.color.spotify_white));
+        secretInput.setHintTextColor(getColor(R.color.spotify_gray));
+        form.addView(secretInput);
+
+        EditText baseInput = new EditText(this);
+        baseInput.setHint("Resolver URL");
+        baseInput.setText(OnlineApi.getResolverBase(this));
+        baseInput.setTextColor(getColor(R.color.spotify_white));
+        baseInput.setHintTextColor(getColor(R.color.spotify_gray));
+        form.addView(baseInput);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Online settings")
+                .setView(form)
+                .setPositiveButton("Save", (d, w) -> {
+                    OnlineApi.saveSettings(this,
+                            idInput.getText().toString(),
+                            secretInput.getText().toString(),
+                            baseInput.getText().toString());
+                    updateOnlineSourceLabel();
+                    toast("Online settings saved");
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     // ----- Player.Listener -----

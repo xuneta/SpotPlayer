@@ -13,6 +13,9 @@ public class Song {
     public final Uri uri;
     public final String genre;
 
+    /** Optional remote artwork URL (online streams only, null for local files). */
+    public String artworkUrl;
+
     public Song(long id, String title, String artist, String album, long albumId,
                 long durationMs, long dateAdded, Uri uri, String genre) {
         this.id = id;
