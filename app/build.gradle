@@ -10,8 +10,8 @@ android {
         applicationId 'com.arman.spotplayer'
         minSdk 26
         targetSdk 34
-        versionCode 52
-        versionName '5.7.0'
+        versionCode 53
+        versionName '5.7.1'
     }
 
     compileOptions {

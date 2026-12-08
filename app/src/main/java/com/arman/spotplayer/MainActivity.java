@@ -485,6 +485,12 @@ public class MainActivity extends Activity implements Player.Listener {
     private ListView onlineList;
     private int onlineSearchSeq = 0;
 
+    // ----- Online shuffle + Taste Onboarding (v5.7.1) -----
+    private OnlineShuffle onlineShuffle;
+    private View onlineShuffleBtn;
+    private TextView onlineShuffleBtnText, onlineShuffleLabel;
+    private boolean onboardingShown = false;
+
     private View miniPlayer;
     private ImageView miniArt, miniPlay;
     private TextView miniTitle, miniArtist;
@@ -1350,6 +1356,19 @@ public class MainActivity extends Activity implements Player.Listener {
         navSearchIcon.setImageResource(tab == 1 ? R.drawable.ic_search_filled : R.drawable.ic_search);
         navLibraryIcon.setImageResource(tab == 2 ? R.drawable.ic_library_filled : R.drawable.ic_library);
         navOnlineIcon.setImageResource(R.drawable.ic_radio);
+
+        // v5.7.1: first Online visit shows Taste Onboarding (genres/artists).
+        if (tab == 3) maybeShowOnboarding();
+    }
+
+    /** Taste Onboarding, once, on the first Online-tab visit. */
+    private void maybeShowOnboarding() {
+        if (onboardingShown) return;
+        if (OnlineTaste.isOnboarded(this)) return;
+        onboardingShown = true;
+        OnlineTaste.showOnboarding(this, () -> {
+            // Picks saved (or skipped) — Shuffle Play is already on the tab.
+        });
     }
 
     private void styleNav(ImageView icon, TextView label, boolean selected) {
@@ -1386,6 +1405,60 @@ public class MainActivity extends Activity implements Player.Listener {
             return false;
         });
         updateOnlineSourceLabel();
+
+        // ----- Shuffle Play (v5.7.1) -----
+        onlineShuffle = new OnlineShuffle(getApplicationContext());
+        onlineShuffle.setListener(new OnlineShuffle.Listener() {
+            @Override public void onShuffleChanged(boolean active) {
+                updateOnlineShuffleUi();
+            }
+            @Override public void onLoadingNext(boolean loading) {
+                updateOnlineShuffleUi();
+            }
+            @Override public void onShuffleError(String message) {
+                toast(message);
+                updateOnlineShuffleUi();
+            }
+        });
+        Player.get().setOnlineShuffleHook(new Player.OnlineShuffleHook() {
+            @Override public boolean isOnlineShuffleActive() {
+                return onlineShuffle != null && onlineShuffle.isActive();
+            }
+            @Override public void onOnlineNext() {
+                if (onlineShuffle != null) onlineShuffle.next();
+            }
+            @Override public void onOnlinePrev() {
+                if (onlineShuffle != null) onlineShuffle.prev();
+            }
+            @Override public void onOnlineTrackEnded() {
+                if (onlineShuffle != null) onlineShuffle.onTrackEnded();
+            }
+        });
+        onlineShuffleBtn = findViewById(R.id.onlineShuffleBtn);
+        onlineShuffleBtnText = findViewById(R.id.onlineShuffleBtnText);
+        onlineShuffleLabel = findViewById(R.id.onlineShuffleLabel);
+        onlineShuffleBtn.setOnClickListener(v -> {
+            if (onlineShuffle.isActive()) onlineShuffle.stop();
+            else onlineShuffle.start();
+        });
+        updateOnlineShuffleUi();
+    }
+
+    /** Shuffle button text + "playing from your picks" label. */
+    private void updateOnlineShuffleUi() {
+        if (onlineShuffleBtnText == null || onlineShuffleLabel == null
+                || onlineShuffle == null) return;
+        boolean active = onlineShuffle.isActive();
+        onlineShuffleBtnText.setText(active ? "Stop shuffle"
+                : getString(R.string.auto_shuffle_play));
+        if (active) {
+            onlineShuffleLabel.setVisibility(View.VISIBLE);
+            onlineShuffleLabel.setText(onlineShuffle.isLoadingNext()
+                    ? "Finding your next track…"
+                    : "Shuffle on — playing from your picks");
+        } else {
+            onlineShuffleLabel.setVisibility(View.GONE);
+        }
     }
 
     private void updateOnlineSourceLabel() {
@@ -1431,6 +1504,8 @@ public class MainActivity extends Activity implements Player.Listener {
 
     private void onOnlineTrackTap(OnlineTrack t) {
         if (t == null) return;
+        // Tapping a single result plays just that track: shuffle ends.
+        if (onlineShuffle != null) onlineShuffle.stop();
         if (t.source == OnlineTrack.SOURCE_RESOLVER) {
             Player.get().playStream(this, t.title, t.artist, t.album,
                     t.durationMs, OnlineApi.streamUrl(this, t.id), t.thumbUrl);
@@ -1491,6 +1566,10 @@ public class MainActivity extends Activity implements Player.Listener {
         new AlertDialog.Builder(this)
                 .setTitle("Online settings")
                 .setView(form)
+                .setNeutralButton("Edit your picks", (d, w) -> {
+                    // v5.7.1: re-open Taste Onboarding with current picks.
+                    OnlineTaste.showOnboarding(MainActivity.this, () -> {});
+                })
                 .setPositiveButton("Save", (d, w) -> {
                     OnlineApi.saveSettings(this,
                             idInput.getText().toString(),
@@ -1514,7 +1593,17 @@ public class MainActivity extends Activity implements Player.Listener {
                 if (nowPlaying.getVisibility() == View.VISIBLE) {
                     nowPlaying.setVisibility(View.GONE);
                 }
+                // v5.7.1: a full stop also ends Online shuffle mode.
+                if (onlineShuffle != null) onlineShuffle.stop();
                 return;
+            }
+            // v5.7.1: a local song starting ends Online shuffle mode.
+            if (onlineShuffle != null && onlineShuffle.isActive()) {
+                android.net.Uri u = song.uri;
+                String scheme = u == null ? null : u.getScheme();
+                if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                    onlineShuffle.stop();
+                }
             }
             if (panelView.getVisibility() == View.VISIBLE && panelMode == 2) {
                 panelSongs = Player.get().getQueue();
@@ -5573,6 +5662,9 @@ public class MainActivity extends Activity implements Player.Listener {
         stopPreview(false); // release previewExo even if a preview is still running
         Player.get().setOnEqRouteChanged(null);
         Player.get().setListener(null);
+        // v5.7.1: drop the Online shuffle hooks (Player is a singleton).
+        Player.get().setOnlineShuffleHook(null);
+        if (onlineShuffle != null) onlineShuffle.setListener(null);
         SongAdapter.ratingSource = null;
         if (probeEq != null) {
             try { probeEq.release(); } catch (Exception ignored) {}

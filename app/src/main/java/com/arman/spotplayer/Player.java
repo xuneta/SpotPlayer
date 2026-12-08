@@ -104,6 +104,21 @@ public class Player {
     private int repeat = 0; // 0 = off, 1 = all, 2 = one
     private Listener listener;
     private Listener serviceListener;
+
+    /**
+     * Hook for Online shuffle (v5.7.1): while shuffle is active, next/prev
+     * and track-end are owned by OnlineShuffle instead of the local queue.
+     * Set by MainActivity; null when shuffle is not in use.
+     */
+    public interface OnlineShuffleHook {
+        boolean isOnlineShuffleActive();
+        void onOnlineNext();
+        void onOnlinePrev();
+        void onOnlineTrackEnded();
+    }
+    private OnlineShuffleHook onlineHook;
+
+    public void setOnlineShuffleHook(OnlineShuffleHook h) { onlineHook = h; }
     private final Random random = new Random();
     private Context appCtx;
     private boolean serviceStarted = false;
@@ -608,6 +623,13 @@ public class Player {
         if (serviceListener != null) serviceListener.onPlayStateChanged(playing);
     }
 
+    /** An online stream (http/https uri) vs a local file. */
+    private static boolean isOnlineSong(Song s) {
+        if (s == null || s.uri == null) return false;
+        String scheme = s.uri.getScheme();
+        return "http".equals(scheme) || "https".equals(scheme);
+    }
+
     public Song current() {
         if (index >= 0 && index < queue.size()) return queue.get(index);
         return null;
@@ -1084,6 +1106,14 @@ public class Player {
         errorStreak = 0;
         clearBookmark(current());
 
+        // Online shuffle owns the transition when it is active (v5.7.1).
+        // Repeat-one still wins: the track repeats instead of advancing.
+        if (repeat != 2 && onlineHook != null && onlineHook.isOnlineShuffleActive()
+                && isOnlineSong(current())) {
+            onlineHook.onOnlineTrackEnded();
+            return;
+        }
+
         if (repeat == 2) {
             cancelGapless();
             skipBookmarkOnce = true;
@@ -1501,6 +1531,10 @@ public class Player {
     }
 
     public void next(Context ctx) {
+        if (onlineHook != null && onlineHook.isOnlineShuffleActive()) {
+            onlineHook.onOnlineNext();
+            return;
+        }
         if (queue.isEmpty()) return;
         cancelFade();
         cancelGapless();
@@ -1516,6 +1550,10 @@ public class Player {
     }
 
     public void prev(Context ctx) {
+        if (onlineHook != null && onlineHook.isOnlineShuffleActive()) {
+            onlineHook.onOnlinePrev();
+            return;
+        }
         if (queue.isEmpty()) return;
         if (mp != null) {
             try {
